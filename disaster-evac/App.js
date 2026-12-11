@@ -314,11 +314,50 @@ const CORS_WALK_TRACK = Array.isArray(walkSummary?.cors_track) ? walkSummary.cor
 const CORS_WALK_POINTS = Array.isArray(walkSummary?.cors_points) ? walkSummary.cors_points : [];
 const TOTAL_REPLAY_EPOCHS = CORS_WALK_TRACK.length;
 
+const TIRUPATI_GEOID_N = -90.03; // EGM2008 geoid undulation for Tirupati (m)
+const CAMPUS_BASELINE_ORTHO_H = 156.4; // Reference SVU ground elevation (m AMSL)
+const CORS_CONTROL_POINTS = CORS_WALK_TRACK.length >= 3
+  ? [
+      { id: 'CP-1', label: 'CORS Control CP-1 (Walk Start)', coords: CORS_WALK_TRACK[0], orthoHeightM: CAMPUS_BASELINE_ORTHO_H },
+      { id: 'CP-2', label: 'CORS Control CP-2 (Mid-Corridor)', coords: CORS_WALK_TRACK[Math.floor(CORS_WALK_TRACK.length / 2)], orthoHeightM: CAMPUS_BASELINE_ORTHO_H },
+      { id: 'CP-3', label: 'CORS Control CP-3 (Walk End)', coords: CORS_WALK_TRACK[CORS_WALK_TRACK.length - 1], orthoHeightM: CAMPUS_BASELINE_ORTHO_H }
+    ]
+  : [];
 const DEFAULT_SVU_CENTER = [13.6288, 79.4071];
 const DEFAULT_SVU_SPOTS = [
-  { name: 'Cricket Ground', coords: [13.6293, 79.4080], idealFor: ['earthquake', 'fire', 'none'], aiReason: 'Large open sports ground away from tall structures.' },
-  { name: 'Auditorium Lawn', coords: [13.6280, 79.4060], idealFor: ['earthquake', 'fire', 'none'], aiReason: 'Central open lawn with direct campus road access.' },
-  { name: 'Main Block Roof', coords: [13.6298, 79.4065], idealFor: ['flood', 'tsunami', 'none'], aiReason: 'Elevated reinforced building suitable for vertical flood refuge.' }
+  {
+    name: 'Cricket Ground',
+    coords: [13.6293, 79.4080],
+    idealFor: ['earthquake', 'fire', 'none'],
+    orthoHeightM: 156.2,
+    openAreaSqM: 4800,
+    buildingClearanceM: 38,
+    isElevatedRefuge: false,
+    corsAnchored: true,
+    aiReason: 'Large open sports ground (~4,800 m²) with wide structural clearance.'
+  },
+  {
+    name: 'Auditorium Lawn',
+    coords: [13.6280, 79.4060],
+    idealFor: ['earthquake', 'fire', 'none'],
+    orthoHeightM: 156.8,
+    openAreaSqM: 2200,
+    buildingClearanceM: 22,
+    isElevatedRefuge: false,
+    corsAnchored: true,
+    aiReason: 'Central open lawn with direct campus road access.'
+  },
+  {
+    name: 'Main Block Roof',
+    coords: [13.6298, 79.4065],
+    idealFor: ['flood', 'tsunami', 'none'],
+    orthoHeightM: 168.4,
+    openAreaSqM: 1400,
+    buildingClearanceM: 4,
+    isElevatedRefuge: true,
+    corsAnchored: true,
+    aiReason: 'Elevated reinforced concrete roof (+12.0m AMSL gain) for vertical flood refuge.'
+  }
 ];
 
 const BUNDLED_SVU_META = {
@@ -343,6 +382,15 @@ const hazardConfig = {
 function PopupAutoCloser() {
   const map = useMapEvents({
     popupopen: (e) => { setTimeout(() => { map.closePopup(e.popup); }, 3800); }
+  });
+  return null;
+}
+function MapTapPlacer({ enabled, onPick }) {
+  useMapEvents({
+    click: (e) => {
+      if (!enabled || !e?.latlng) return;
+      onPick([e.latlng.lat, e.latlng.lng]);
+    }
   });
   return null;
 }
@@ -695,96 +743,176 @@ function getNearestNode(graph, targetLat, targetLng) {
 
 // Uncertainty-Aware A* Algorithm: expands each hazard radius by the evacuee's dynamic positioning buffer (2.5 * sd_h)
 function calculateAStarRoute(graph, startId, goalId, activeDisaster, obstacles = [], userHazardBufferM = 1.82) {
-  if (!graph[startId] || !graph[goalId]) return { path: [], cost: Infinity };
+  if (!graph[startId] || !graph[goalId]) return { path: [], cost: Infinity, riskPenalty: Infinity };
   let openSet = [startId];
   let cameFrom = {};
   let gScore = {};
   let fScore = {};
+  let penaltyScore = {};
   const [goalLat, goalLng] = graph[goalId].coords;
-
   Object.keys(graph).forEach(node => {
     gScore[node] = Infinity;
     fScore[node] = Infinity;
+    penaltyScore[node] = 0;
   });
-
   gScore[startId] = 0;
   const [startLat, startLng] = graph[startId].coords;
   fScore[startId] = getDistanceInMeters(startLat, startLng, goalLat, goalLng);
-
   while (openSet.length > 0) {
     let current = openSet.reduce((a, b) => fScore[a] < fScore[b] ? a : b);
     if (current === goalId) {
       let path = [graph[current].coords];
-      let totalCost = gScore[current];
-      while (cameFrom[current]) {
-        current = cameFrom[current];
-        path.unshift(graph[current].coords);
+      let walkDist = 0;
+      let cursor = current;
+      while (cameFrom[cursor]) {
+        const prev = cameFrom[cursor];
+        const [aLat, aLng] = graph[prev].coords;
+        const [bLat, bLng] = graph[cursor].coords;
+        walkDist += getDistanceInMeters(aLat, aLng, bLat, bLng);
+        cursor = prev;
+        path.unshift(graph[cursor].coords);
       }
-      return { path, cost: totalCost };
+      return { path, cost: walkDist, weightedCost: gScore[current], riskPenalty: penaltyScore[current] };
     }
     openSet = openSet.filter(node => node !== current);
-
     graph[current].edges.forEach(edge => {
       let neighbor = edge.to;
       let [cLat, cLng] = graph[current].coords;
       let [nLat, nLng] = graph[neighbor].coords;
       let midLat = (cLat + nLat) / 2;
       let midLng = (cLng + nLng) / 2;
-
-      let isBlocked = obstacles.some(obs => {
+      let edgeRiskPenalty = 0;
+      let isBlocked = false;
+      for (const obs of obstacles) {
         const effectiveRadius = (obs.radius || 18) + userHazardBufferM;
-        return (
-          getDistanceInMeters(nLat, nLng, obs.lat, obs.lng) <= effectiveRadius ||
-          getDistanceInMeters(midLat, midLng, obs.lat, obs.lng) <= effectiveRadius ||
-          getDistanceInMeters(cLat, cLng, obs.lat, obs.lng) <= effectiveRadius
+        const dMin = Math.min(
+          getDistanceInMeters(nLat, nLng, obs.lat, obs.lng),
+          getDistanceInMeters(midLat, midLng, obs.lat, obs.lng),
+          getDistanceInMeters(cLat, cLng, obs.lat, obs.lng)
         );
-      });
-
+        if (dMin <= effectiveRadius) {
+          isBlocked = true;
+          break;
+        }
+        const cautionBandM = 18;
+        if (dMin < effectiveRadius + cautionBandM) {
+          const proximityRatio = 1 - (dMin - effectiveRadius) / cautionBandM;
+          edgeRiskPenalty += edge.distance * (1.6 * proximityRatio);
+        }
+      }
       if (isBlocked) return;
-
-      let tentative_gScore = gScore[current] + edge.distance;
-
+      let tentative_gScore = gScore[current] + edge.distance + edgeRiskPenalty;
       if (tentative_gScore < gScore[neighbor]) {
         cameFrom[neighbor] = current;
         gScore[neighbor] = tentative_gScore;
+        penaltyScore[neighbor] = penaltyScore[current] + edgeRiskPenalty;
         fScore[neighbor] = tentative_gScore + getDistanceInMeters(nLat, nLng, goalLat, goalLng);
         if (!openSet.includes(neighbor)) openSet.push(neighbor);
       }
     });
   }
-  return { path: [], cost: Infinity };
+  return { path: [], cost: Infinity, riskPenalty: Infinity };
 }
-
-function computeBestSafeRoute(graph, originCoords, disasterType, obstacles, bufferM, safeSpotsList, lockedSpotName = null) {
+function scoreSafeSpotAI(spot, graph, goalNodeId, disasterType, obstacles, bufferM, verifyCount = 0, routeCost = Infinity, routeRiskPenalty = 0, baselineOrthoH = CAMPUS_BASELINE_ORTHO_H) {
+  const isVerticalThreat = disasterType === 'flood' || disasterType === 'tsunami';
+  const matchesDisaster = Array.isArray(spot.idealFor) && spot.idealFor.includes(disasterType);
+  const escapeExits = goalNodeId && graph[goalNodeId] ? graph[goalNodeId].edges.length : 1;
+  const nameLower = String(spot.name || '').toLowerCase();
+  const inferredElevated = spot.isElevatedRefuge ?? /roof|block|floor|tower|hill|terrace|building/.test(nameLower);
+  const spotOrthoH = Number.isFinite(Number(spot.orthoHeightM))
+    ? Number(spot.orthoHeightM)
+    : Number((baselineOrthoH + (inferredElevated ? 9.5 : 0.4)).toFixed(1));
+  const deltaH = Number((spotOrthoH - baselineOrthoH).toFixed(1));
+  if (routeCost === Infinity) {
+    return {
+      score: 0,
+      escapeExits,
+      orthoHeightM: spotOrthoH,
+      deltaH,
+      summary: 'Blocked under current safety buffer'
+    };
+  }
+  let minMargin = 60;
+  obstacles.forEach(obs => {
+    const d = getDistanceInMeters(spot.coords[0], spot.coords[1], obs.lat, obs.lng);
+    const margin = d - ((obs.radius || 18) + bufferM);
+    if (margin < minMargin) minMargin = margin;
+  });
+  const clearancePts = minMargin <= 0 ? 0 : Math.min(15, Math.round((minMargin / 45) * 15));
+  const distDeduct = Math.min(9, routeCost / 60);
+  const riskDeduct = Math.min(6, routeRiskPenalty / 25);
+  const routePts = Math.max(0, Math.round(15 - distDeduct - riskDeduct));
+  const crowdPts = Math.min(10, verifyCount * 4);
+  let sitePts = 0;
+  let summary = '';
+  if (isVerticalThreat) {
+    const elevPts = deltaH <= 0 ? 4 : Math.min(35, Math.round((deltaH / 10) * 35));
+    const refugePts = (inferredElevated || matchesDisaster) ? 15 : 4;
+    const exitPts = Math.min(10, escapeExits * 3);
+    sitePts = elevPts + refugePts + exitPts;
+    summary = `EGM2008 H:${spotOrthoH}m (${deltaH >= 0 ? '+' : ''}${deltaH}m) • ${escapeExits} exits`;
+  } else {
+    const openArea = Number(spot.openAreaSqM) || (matchesDisaster ? 2000 : 800);
+    const clearance = Number(spot.buildingClearanceM) || (matchesDisaster ? 20 : 6);
+    const areaPts = Math.min(25, Math.round((openArea / 4000) * 25));
+    const bldgPts = Math.min(15, Math.round((clearance / 30) * 15));
+    const exitPts = Math.min(20, escapeExits * 6);
+    sitePts = areaPts + bldgPts + exitPts;
+    summary = `${openArea}m² open • ${clearance}m gap • ${escapeExits} exits`;
+  }
+  return {
+    score: Math.max(1, Math.min(100, sitePts + clearancePts + routePts + crowdPts)),
+    escapeExits,
+    orthoHeightM: spotOrthoH,
+    deltaH,
+    summary
+  };
+}
+function computeBestSafeRoute(graph, originCoords, disasterType, obstacles, bufferM, safeSpotsList, lockedSpotName = null, spotStatsMap = {}, baselineOrthoH = CAMPUS_BASELINE_ORTHO_H) {
   if (!originCoords || !disasterType || disasterType === 'none' || !Array.isArray(safeSpotsList) || safeSpotsList.length === 0) {
-    return { path: [], cost: Infinity, targetName: null };
+    return { path: [], cost: Infinity, targetName: null, aiScore: 0, spotScores: {} };
   }
   const startNode = getNearestNode(graph, originCoords[0], originCoords[1]);
-  if (!startNode) return { path: [], cost: Infinity, targetName: null };
-
+  if (!startNode) return { path: [], cost: Infinity, targetName: null, aiScore: 0, spotScores: {} };
   const matchingSpots = safeSpotsList.filter(spot => Array.isArray(spot.idealFor) && spot.idealFor.includes(disasterType));
   const validSpots = matchingSpots.length > 0 ? matchingSpots : safeSpotsList;
-
   let bestRoute = [];
-  let lowestCost = Infinity;
+  let bestWalkCost = Infinity;
+  let bestAiScore = -1;
   let bestName = validSpots[0]?.name || null;
-
-  validSpots.forEach(spot => {
-    if (lockedSpotName && spot.name !== lockedSpotName) return;
+  const spotScores = {};
+  validSpots.forEach((spot) => {
+    const origIdx = Math.max(0, safeSpotsList.indexOf(spot));
     const goalNode = getNearestNode(graph, spot.coords[0], spot.coords[1]);
     const res = calculateAStarRoute(graph, startNode, goalNode, disasterType, obstacles, bufferM);
-    if (res.cost < lowestCost && res.path.length > 0) {
-      lowestCost = res.cost;
-      bestRoute = res.path;
-      bestName = spot.name;
+    const spotKey = getSpotKey(spot.name, origIdx);
+    const verifyCount = spotStatsMap?.[spotKey]?.count || 0;
+    const aiMeta = scoreSafeSpotAI(
+      spot, graph, goalNode, disasterType, obstacles, bufferM, verifyCount, res.cost, res.riskPenalty, baselineOrthoH
+    );
+    spotScores[spot.name] = { ...aiMeta, cost: res.cost };
+    if (lockedSpotName && spot.name !== lockedSpotName) return;
+    if (res.path.length > 0 && res.cost !== Infinity) {
+      const isBetter = aiMeta.score > bestAiScore || (aiMeta.score === bestAiScore && res.cost < bestWalkCost);
+      if (isBetter) {
+        bestAiScore = aiMeta.score;
+        bestWalkCost = res.cost;
+        bestRoute = res.path;
+        bestName = spot.name;
+      }
     }
   });
-
   const target = validSpots.find(s => s.name === (lockedSpotName || bestName)) || safeSpotsList.find(s => s.name === (lockedSpotName || bestName));
-  if (bestRoute.length > 0 && target && lowestCost !== Infinity) {
+  if (bestRoute.length > 0 && target && bestWalkCost !== Infinity) {
     bestRoute = [originCoords, ...bestRoute.slice(1), target.coords];
   }
-  return { path: bestRoute, cost: lowestCost, targetName: target?.name || bestName };
+  return {
+    path: bestRoute,
+    cost: bestWalkCost,
+    targetName: target?.name || bestName,
+    aiScore: bestAiScore > 0 ? bestAiScore : 0,
+    spotScores
+  };
 }
 
 
@@ -1025,6 +1153,7 @@ export default function App() {
   const [currentRoute, setCurrentRoute] = useState([]);
   const [selectedSpotName, setSelectedSpotName] = useState(null);
   const [autoSpotName, setAutoSpotName] = useState('Cricket Ground');
+  const [aiSpotScores, setAiSpotScores] = useState({});
   const [totalDistance, setTotalDistance] = useState(0);
   const [hasArrived, setHasArrived] = useState(false);
   const [isDeadlocked, setIsDeadlocked] = useState(false);
@@ -1202,8 +1331,7 @@ export default function App() {
   );
   const START_NODE = useMemo(() => getNearestNode(campusGraph, userLocation[0], userLocation[1]), [campusGraph, userLocation]);
 
-  const TIRUPATI_GEOID_N = -90.03; // EGM2008 geoid undulation for Tirupati (m)
-  const orthoHeight = (ellipsoidalAlt - TIRUPATI_GEOID_N).toFixed(1);
+    const orthoHeight = (ellipsoidalAlt - TIRUPATI_GEOID_N).toFixed(1);
 
   const isEmergency = Boolean(activeDisaster && activeDisaster !== 'none');
   const isFieldReplayOpen = demoMode && showFieldProof && TOTAL_REPLAY_EPOCHS > 1;
@@ -1986,27 +2114,36 @@ export default function App() {
     navModeRef.current = nextMode;
     setNavMode(nextMode);
     triggerHaptic('tap');
-
+    const distFromCampus = getDistanceInMeters(
+      userLocation[0], userLocation[1],
+      activeCampusCenter[0], activeCampusCenter[1]
+    );
     if (nextMode === 'sim') {
-      setUserLocation([activeCampusCenter[0] + 0.00011, activeCampusCenter[1] - 0.00009]);
-      setGpsAccuracy(12.4);
+      if (distFromCampus > 2000) setUserLocation(activeCampusCenter);
+      setGpsAccuracy(VERIFIED_RAW_SD_M);
       setEllipsoidalAlt(66.37);
+      notifyUser('🧪 Test: Raw GPS', `A* buffer ±${VERIFIED_RAW_BUFFER_M}m - tap anywhere on the map to move pin.`, 'warn');
     } else if (nextMode === 'cors') {
-      setUserLocation(activeCampusCenter);
+      if (distFromCampus > 2000) setUserLocation(activeCampusCenter);
       setGpsAccuracy(VERIFIED_CORS_SD_M);
       setEllipsoidalAlt(66.37);
+      notifyUser('📡 Test: SoI CORS', `Same pin tightened to ±${VERIFIED_CORS_BUFFER_M}m A* buffer - tap map to test corridors.`, 'info');
     } else {
       hasRealFixRef.current = false;
       setGpsAccuracy(null);
+      let restoredIsCors = false;
       if (typeof window !== 'undefined' && window.__pendingNativeGps) {
         const g = window.__pendingNativeGps;
         setUserLocation([g.latitude, g.longitude]);
         setGpsAccuracy(g.accuracy ?? null);
+        if (typeof g.accuracy === 'number' && g.accuracy <= 2.5) restoredIsCors = true;
         if (g.altitude != null) setEllipsoidalAlt(g.altitude);
         hasRealFixRef.current = true;
       }
+      notifyUser('🛰️ Live GNSS Active', 'Tracking live OS location (auto-switches to RTK/CORS if fed via Mock Location).', restoredIsCors ? 'info' : 'safe');
     }
   };
+
 
   const manualMove = (dLat, dLng, newHeading) => {
     if (navModeRef.current === 'gps') {
@@ -2305,6 +2442,7 @@ export default function App() {
   useEffect(() => {
     if (!isEmergency) {
       setCurrentRoute([]);
+      setAiSpotScores({});
       setTotalDistance(0);
       setHasArrived(false);
       setIsDeadlocked(false);
@@ -2323,9 +2461,11 @@ export default function App() {
       activeObstacles,
       userHazardBufferM,
       activeSafeSpots,
-      selectedSpotName
+      selectedSpotName,
+      safeSpotStats,
+      Number(orthoHeight) || CAMPUS_BASELINE_ORTHO_H
     );
-
+    setAiSpotScores(best.spotScores || {});
     setCurrentRoute(best.path);
     if (best.targetName) setAutoSpotName(best.targetName);
     setTotalDistance(best.cost);
@@ -2373,7 +2513,7 @@ export default function App() {
       prevDisasterRef.current = activeDisaster;
       speakCue(`${prefix} Head ${distMeters} meters ${dirWord} toward ${activeTarget.name}.`);
     }
-  }, [campusGraph, activeSafeSpots, START_NODE, activeDisaster, activeObstacles, selectedSpotName, userLocation, isRecalculating, userHazardBufferM]);
+  }, [campusGraph, activeSafeSpots, START_NODE, activeDisaster, activeObstacles, selectedSpotName, userLocation, isRecalculating, userHazardBufferM, safeSpotStats, orthoHeight]);
 
   // 5. Firebase Realtime Listeners (Alerts, Obstacles, CORS Telemetry, AND Multi-Campus Directory)
   useEffect(() => {
@@ -2828,7 +2968,7 @@ export default function App() {
   const accuracyLabel = navMode === 'cors'
     ? `SoI ${corsMountpoint} DGNSS+RTS (±${VERIFIED_CORS_SD_M.toFixed(2)}m SD) | H:${orthoHeight}m`
     : navMode === 'sim'
-      ? `SIM GPS (±${(gpsAccuracy ?? 12.4).toFixed(1)}m)`
+      ? `TEST RAW GPS (±${(gpsAccuracy ?? VERIFIED_RAW_SD_M).toFixed(2)}m SD)`
       : gpsAccuracy !== null
         ? fixTier === 'RTK_ADR'
           ? `CORS RTK+ADR (±${gpsAccuracy.toFixed(2)}m) | H:${orthoHeight}m`
@@ -2995,7 +3135,12 @@ export default function App() {
     spot => Array.isArray(spot.idealFor) && spot.idealFor.includes(activeDisaster)
   );
   const eligibleEmergencySpots = matchingEmergencySpots.length > 0 ? matchingEmergencySpots : indexedActiveSpots;
-  const sortedEmergencySpots = [...eligibleEmergencySpots].sort((a, b) => a.dist - b.dist);
+  const sortedEmergencySpots = [...eligibleEmergencySpots].sort((a, b) => {
+    const scoreA = aiSpotScores[a.name]?.score ?? -1;
+    const scoreB = aiSpotScores[b.name]?.score ?? -1;
+    if (scoreA !== scoreB) return scoreB - scoreA;
+    return a.dist - b.dist;
+  });
   const topFiveSpots = sortedEmergencySpots.slice(0, 5);
   const activeTargetEntry = displayTargetName
     ? sortedEmergencySpots.find(s => s.name === displayTargetName)
@@ -3153,6 +3298,14 @@ export default function App() {
                     <Popup autoPan={false}>
                       <div style={{ fontFamily: 'sans-serif', fontSize: '11.5px' }}>
                         <b style={{ color: '#4ade80' }}>🛡️ {spot.name}</b><br />
+                        <span style={{ color: '#00d2d3', fontSize: '10.5px', fontWeight: 'bold' }}>
+                          🤖 AI Suitability: {aiSpotScores[spot.name]?.score ?? '--'}/100 • H:{aiSpotScores[spot.name]?.orthoHeightM ?? spot.orthoHeightM ?? CAMPUS_BASELINE_ORTHO_H}m AMSL
+                        </span><br />
+                        {aiSpotScores[spot.name]?.summary && (
+                          <>
+                            <span style={{ color: '#facc15', fontSize: '10px' }}>{aiSpotScores[spot.name].summary}</span><br />
+                          </>
+                        )}
                         <span style={{ color: stat.count > 0 ? '#4ade80' : '#cbd5e1', fontSize: '10.5px', fontWeight: 'bold' }}>
                           {stat.count > 0
                             ? `✅ Verified safe by ${stat.count} ${stat.count === 1 ? 'person' : 'people'}`
@@ -3342,6 +3495,34 @@ export default function App() {
             {userNavIcon && <Marker position={activeMarkerPos} icon={userNavIcon} />}
 
             <PopupAutoCloser />
+            <MapTapPlacer
+              enabled={isSimulating && !isFieldReplayOpen}
+              onPick={(latlng) => {
+                setUserLocation(latlng);
+                triggerHaptic('tap');
+              }}
+            />
+            {(activeCampusId === BUNDLED_SVU_META.id || isFieldReplayOpen) && CORS_CONTROL_POINTS.map((cp) => (
+              <Marker
+                key={cp.id}
+                position={cp.coords}
+                icon={L.divIcon({
+                  className: '',
+                  html: `<div style="width:18px;height:18px;border-radius:4px;transform:rotate(45deg);background:#0ea5e9;border:2px solid #e0f2fe;display:flex;align-items:center;justify-content:center;box-shadow:0 0 8px rgba(14,165,233,0.85);"><span style="transform:rotate(-45deg);color:#082f49;font-size:8px;font-weight:900;">C</span></div>`,
+                  iconSize: [18, 18],
+                  iconAnchor: [9, 9]
+                })}
+              >
+                <Popup autoPan={false}>
+                  <div style={{ fontFamily: 'sans-serif', fontSize: '11px', lineHeight: 1.4 }}>
+                    <b style={{ color: '#38bdf8' }}>📍 {cp.label}</b><br />
+                    <span style={{ color: '#e2e8f0' }}>WGS84: {cp.coords[0].toFixed(6)}, {cp.coords[1].toFixed(6)}</span><br />
+                    <span style={{ color: '#00d2d3', fontWeight: 'bold' }}>EGM2008 H: {cp.orthoHeightM}m AMSL</span><br />
+                    <span style={{ color: '#94a3b8' }}>SoI IVRS DGNSS (±{VERIFIED_CORS_SD_M.toFixed(2)}m SD)</span>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
             <MapRecenter
               coords={activeMarkerPos}
               isSimulating={isSimulating || isFieldReplayOpen}
@@ -3703,9 +3884,7 @@ export default function App() {
                     #{idx + 1} {spot.name}
                   </Text>
                   <Text selectable={false} style={{ color: spot.verifyCount > 0 ? '#86efac' : '#94a3b8', fontSize: 9, marginTop: 2 }}>
-                    {isSelected
-                      ? `${selectedSpotName ? 'LOCKED' : 'AUTO'} • ${Math.round(spot.dist)}m`
-                      : `${Math.round(spot.dist)}m AWAY`}
+                    AI {aiSpotScores[spot.name]?.score ?? '--'}/100 • {Math.round(spot.dist)}m{isSelected ? (selectedSpotName ? ' • LOCKED' : ' • BEST') : ''}
                   </Text>
                 </TouchableOpacity>
               );
@@ -3738,20 +3917,23 @@ export default function App() {
               </Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity
-            style={[
-              styles.fieldProofBtn,
-              showFieldProof && { backgroundColor: 'rgba(0, 210, 211, 0.22)', borderColor: '#00d2d3' }
-            ]}
-            onPress={toggleFieldReplayPanel}
-            activeOpacity={0.85}
-          >
-            <Text selectable={false} style={{ color: showFieldProof ? '#00d2d3' : '#d1d0c5', fontSize: 10, fontWeight: 'bold', textAlign: 'center' }}>
-              {showFieldProof ? '⏹ STOP REPLAY' : '▶ IVRS REPLAY'}
-            </Text>
-          </TouchableOpacity>
+          {TOTAL_REPLAY_EPOCHS > 1 && (
+            <TouchableOpacity
+              style={[
+                styles.fieldProofBtn,
+                showFieldProof && { backgroundColor: 'rgba(0, 210, 211, 0.22)', borderColor: '#00d2d3' }
+              ]}
+              onPress={toggleFieldReplayPanel}
+              activeOpacity={0.85}
+            >
+              <Text selectable={false} style={{ color: showFieldProof ? '#00d2d3' : '#d1d0c5', fontSize: 10, fontWeight: 'bold', textAlign: 'center' }}>
+                {showFieldProof ? '⏹ STOP REPLAY' : '▶ IVRS REPLAY'}
+              </Text>
+            </TouchableOpacity>
+          )}
         </>
       )}
+
 
       {/* Quick Utility Dock: Survival Guide + Friends Squad + Voice Toggle */}
       <View style={styles.utilityDock}>
@@ -3790,23 +3972,6 @@ export default function App() {
         </TouchableOpacity>
       </View>
 
-      {/* 1-Tap Reset to North Compass Pill (appears when map is rotated with two fingers) */}
-      {Math.abs(mapRotation) >= 2 && (
-        <TouchableOpacity
-          style={styles.compassResetBtn}
-          onPress={() => {
-            triggerHaptic('tap');
-            mapRotationRef.current = 0;
-            setMapRotation(0);
-          }}
-          activeOpacity={0.85}
-        >
-          <Text selectable={false} style={{ color: '#e2b714', fontSize: 11, fontWeight: 'bold' }}>
-            🧭 N ({Math.round(mapRotation)}°)
-          </Text>
-        </TouchableOpacity>
-      )}
-
       {/* Recenter Button */}
       <TouchableOpacity
         style={styles.recenterBtn}
@@ -3832,8 +3997,24 @@ export default function App() {
         </Text>
       </TouchableOpacity>
 
-      {/* Bottom-Right Controls: Auto-CORS Mode Switcher + Hidden 4-Way Joystick */}
+      {/* Bottom-Right Controls: North Compass Reset + Hidden 4-Way Joystick + Mode Switcher */}
       <View style={styles.joystickContainer}>
+        {Math.abs(mapRotation) >= 2 && (
+          <TouchableOpacity
+            style={styles.compassResetBtn}
+            onPress={() => {
+              triggerHaptic('tap');
+              mapRotationRef.current = 0;
+              setMapRotation(0);
+            }}
+            activeOpacity={0.85}
+          >
+            <Text selectable={false} style={{ color: '#e2b714', fontSize: 11, fontWeight: 'bold' }}>
+              🧭 N ({Math.round(mapRotation)}°)
+            </Text>
+          </TouchableOpacity>
+        )}
+
         {demoMode && !isFieldReplayOpen && (
           <>
             <TouchableOpacity style={styles.joyBtn} onPress={() => manualMove(0.00005, 0, 0)}><Text selectable={false} style={styles.joyText}>▲</Text></TouchableOpacity>
@@ -3863,14 +4044,14 @@ export default function App() {
             }}
           >
             {navMode === 'cors'
-              ? '🧪 SIM: CORS'
+              ? '📡 TEST: SoI CORS'
               : navMode === 'sim'
-                ? '📍 SIM: GPS'
+                ? '🧪 TEST: RAW GPS'
                 : fixTier === 'RTK_ADR'
                   ? '📡 LIVE RTK'
                   : isCorsFix
                     ? '📡 LIVE CORS'
-                    : '🛰️ LIVE GPS'}
+                    : '🛰️ LIVE GNSS'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -4975,10 +5156,7 @@ const styles = StyleSheet.create({
   }
 ,
   compassResetBtn: {
-    position: 'absolute',
-    right: 20,
-    bottom: 168,
-    zIndex: 110,
+    marginBottom: 8,
     paddingVertical: 8,
     paddingHorizontal: 11,
     borderRadius: 10,
