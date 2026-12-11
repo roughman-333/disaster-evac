@@ -1,0 +1,34 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": { "highway": "footway", "id": "path_1" },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [79.4068, 13.6285],
+          [79.4070, 13.6285],
+          [79.4072, 13.6286],
+          [79.4074, 13.6288],
+          [79.4075, 13.6290],
+          [79.4075, 13.6293]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "highway": "footway", "id": "path_2" },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [79.4068, 13.6285],
+          [79.4066, 13.6288],
+          [79.4066, 13.6291],
+          [79.4070, 13.6293],
+          [79.4075, 13.6293]
+        ]
+      }
+    }
+  ]
+}

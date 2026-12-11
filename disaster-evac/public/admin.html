@@ -1,0 +1,1869 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Disaster-Evac | Admin Map, AI &amp; Live SOS Command</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { background: #141619; color: #e2e8f0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* Admin Login Gate */
+    .login-overlay {
+      position: fixed; inset: 0; z-index: 9999;
+      background: radial-gradient(circle at top, #23272f 0%, #141619 70%);
+      display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .login-overlay.hidden { display: none; }
+    .login-card {
+      width: 100%; max-width: 390px; background: #1b1e23;
+      border: 1.5px solid #e2b714; border-radius: 14px; padding: 24px 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .login-brand { text-align: center; }
+    .login-shield {
+      width: 56px; height: 56px; margin: 0 auto 10px;
+      border-radius: 14px; background: #26282b; border: 2px solid #e2b714;
+      display: flex; align-items: center; justify-content: center; font-size: 24px;
+      box-shadow: 0 0 18px rgba(226, 183, 20, 0.25);
+    }
+    .login-brand h1 { font-size: 17px; color: #e2b714; letter-spacing: 1.4px; }
+    .login-brand p { font-size: 11.5px; color: #94a3b8; margin-top: 4px; }
+    .auth-tabs {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+      background: #141619; padding: 4px; border-radius: 9px; border: 1px solid #2e343e;
+    }
+    .auth-tab {
+      background: transparent; color: #94a3b8; padding: 8px 10px;
+      border-radius: 6px; font-size: 12px; font-weight: 700;
+    }
+    .auth-tab.active {
+      background: #e2b714; color: #111;
+    }
+    .auth-form { display: flex; flex-direction: column; gap: 11px; }
+    .auth-form.hidden { display: none; }
+    .login-error, .login-success, .login-info {
+      display: none; font-size: 11.5px; border-radius: 7px; padding: 8px 10px;
+      text-align: center; line-height: 1.4;
+    }
+    .login-error { color: #fca5a5; background: rgba(255, 71, 87, 0.14); border: 1px solid #ff4757; }
+    .login-success { color: #86efac; background: rgba(46, 213, 115, 0.14); border: 1px solid #2ed573; }
+    .login-info { color: #fde68a; background: rgba(226, 183, 20, 0.12); border: 1px solid rgba(226, 183, 20, 0.55); }
+    .login-error.show, .login-success.show, .login-info.show { display: block; }
+    .pass-wrap { position: relative; }
+    .pass-wrap input { padding-right: 52px; }
+    .pass-toggle {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+      background: transparent; color: #94a3b8; border: none; padding: 4px 6px;
+      font-size: 11px; cursor: pointer;
+    }
+    .strength-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+    .strength-track { flex: 1; height: 4px; background: #2d333d; border-radius: 4px; overflow: hidden; }
+    .strength-fill { height: 100%; width: 0%; background: #ff4757; transition: width 0.2s, background 0.2s; }
+    .strength-label { font-size: 10px; color: #94a3b8; min-width: 44px; text-align: right; font-weight: 700; }
+    .match-hint { font-size: 10.5px; margin-top: 4px; min-height: 14px; color: #94a3b8; }
+    .match-hint.ok { color: #86efac; }
+    .match-hint.bad { color: #fca5a5; }
+    .admin-user-pill {
+      font-size: 11px; font-weight: 700; padding: 5px 10px; border-radius: 20px;
+      background: rgba(226, 183, 20, 0.14); color: #fde68a; border: 1px solid rgba(226, 183, 20, 0.55);
+    }
+
+    /* Main Admin Shell (hidden until authenticated) */
+    .app-shell { display: none; flex-direction: column; height: 100vh; overflow: hidden; }
+    .app-shell.authed { display: flex; }
+
+    header {
+      background: #111315; border-bottom: 1.5px solid #00d2d3; padding: 10px 18px;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    header h1 { font-size: 15px; color: #00d2d3; letter-spacing: 0.4px; }
+    header span { font-size: 11px; color: #94a3b8; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .sos-badge {
+      font-size: 11px; font-weight: 800; padding: 5px 10px; border-radius: 20px;
+      background: #1f242c; color: #94a3b8; border: 1px solid #334155;
+    }
+    .sos-badge.active {
+      background: rgba(255, 71, 87, 0.22); color: #ff6b6b; border-color: #ff4757;
+      animation: sosPulse 1.2s infinite ease-in-out;
+    }
+    .layout { flex: 1; display: grid; grid-template-columns: 420px 1fr; min-height: 0; }
+    .sidebar {
+      background: #1b1e23; border-right: 1px solid #2d323b; padding: 14px;
+      overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+    }
+    .card {
+      background: #22262d; border: 1px solid #323842; border-radius: 10px; padding: 12px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .card.sos-card-active {
+      border-color: #ff4757;
+      background: linear-gradient(180deg, rgba(255, 71, 87, 0.12) 0%, #22262d 100%);
+    }
+    .card.edit-active {
+      border-color: #e2b714;
+      background: linear-gradient(180deg, rgba(226, 183, 20, 0.08) 0%, #22262d 100%);
+    }
+    .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: #e2b714; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .card h2.sos-title { color: #ff6b6b; }
+    label { font-size: 11px; color: #94a3b8; display: block; margin-bottom: 3px; }
+    input[type="text"], input[type="password"], input[type="file"], select {
+      width: 100%; background: #141619; color: #f1f5f9; border: 1px solid #3c4350;
+      border-radius: 7px; padding: 8px 10px; font-size: 12.5px;
+    }
+    input:focus, select:focus { outline: none; border-color: #00d2d3; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row > * { flex: 1; }
+    button {
+      border: none; border-radius: 7px; padding: 9px 12px; font-size: 12px; font-weight: 700;
+      cursor: pointer; transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-cyan { background: #00d2d3; color: #111; }
+    .btn-gold { background: #e2b714; color: #111; }
+    .btn-green { background: #2ed573; color: #111; }
+    .btn-dark { background: #2d333d; color: #e2e8f0; border: 1px solid #475569; }
+    .btn-red { background: rgba(255,71,87,0.18); color: #ff6b6b; border: 1px solid #ff4757; padding: 4px 8px; font-size: 11px; }
+    .btn-xs { padding: 5px 8px; font-size: 10.5px; border-radius: 6px; }
+    .edit-pill {
+      display: none; align-items: center; justify-content: space-between; gap: 8px;
+      background: rgba(226, 183, 20, 0.14); border: 1px solid #e2b714;
+      border-radius: 7px; padding: 7px 9px; font-size: 11px; color: #fde68a; font-weight: 700;
+    }
+    .edit-pill.show { display: flex; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .stat { background: #16191e; border: 1px solid #2e343e; border-radius: 7px; padding: 7px; text-align: center; }
+    .stat .v { font-size: 14px; font-weight: 800; color: #00d2d3; }
+    .stat .k { font-size: 9.5px; color: #94a3b8; margin-top: 2px; }
+    .status {
+      font-size: 11.5px; padding: 8px 10px; border-radius: 7px; background: #141619;
+      border-left: 3px solid #00d2d3; color: #cbd5e1; line-height: 1.4;
+    }
+    .status.err { border-left-color: #ff4757; color: #fca5a5; }
+    .status.ok { border-left-color: #2ed573; color: #86efac; }
+    .spot-list, .db-list, .sos-list { display: flex; flex-direction: column; gap: 7px; max-height: 245px; overflow-y: auto; }
+    .spot-item, .db-item, .sos-item {
+      background: #16191e; border: 1px solid #303742; border-radius: 8px; padding: 8px;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .db-item.editing { border-color: #e2b714; background: rgba(226, 183, 20, 0.08); }
+    .sos-item { border-color: rgba(255, 71, 87, 0.55); background: rgba(255, 71, 87, 0.08); }
+    .sos-coords {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px; color: #f8fafc; background: #111317; padding: 4px 7px;
+      border-radius: 5px; border: 1px solid #2f3745;
+    }
+    .sos-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+    .spot-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .spot-head input { padding: 4px 7px; font-size: 12px; font-weight: 700; }
+    .db-actions { display: flex; gap: 5px; flex-shrink: 0; }
+    .tags { display: flex; flex-wrap: wrap; gap: 4px; }
+    .tag-btn {
+      font-size: 10px; padding: 3px 6px; border-radius: 5px; background: #262b33;
+      color: #94a3b8; border: 1px solid #3e4552;
+    }
+    .tag-btn.active { background: rgba(0,210,211,0.2); color: #00d2d3; border-color: #00d2d3; }
+    .reason { font-size: 10.5px; color: #94a3b8; line-height: 1.35; }
+    .map-wrap { position: relative; }
+    #map { width: 100%; height: 100%; background: #1c1e21; }
+    .leaflet-tile-pane { filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%); }
+    .map-banner {
+      position: absolute; top: 12px; right: 12px; z-index: 900;
+      background: rgba(17, 19, 21, 0.92); border: 1px solid #334155; border-radius: 8px;
+      padding: 8px 12px; font-size: 11.5px; color: #cbd5e1;
+    }
+    .safe-pin {
+      width: 26px; height: 26px; border-radius: 50%; background: #2ed573; color: #111;
+      border: 2.5px solid #111; font-size: 11px; font-weight: 900;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 2px 10px rgba(46,213,115,0.65); cursor: grab;
+    }
+    .safe-pin.flood { background: #38bdf8; box-shadow: 0 2px 10px rgba(56,189,248,0.65); }
+    .sos-map-pin {
+      width: 32px; height: 32px; border-radius: 50%; background: #ff4757; color: #fff;
+      border: 2.5px solid #fff; font-size: 10px; font-weight: 900;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 0 0 6px rgba(255, 71, 87, 0.35), 0 0 18px rgba(255, 71, 87, 0.9);
+      animation: sosPulse 1.1s infinite ease-in-out;
+    }
+    @keyframes sosPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.12); }
+    }
+    .helper-link { font-size: 11px; color: #38bdf8; text-decoration: none; cursor: pointer; }
+    .helper-link:hover { text-decoration: underline; }
+    .divider-label {
+      font-size: 10px; color: #64748b; text-transform: uppercase; letter-spacing: 0.6px;
+      text-align: center; margin: 2px 0;
+    }
+
+    /* Change Passcode Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 9500; background: rgba(0, 0, 0, 0.72);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-backdrop.show { display: flex; }
+    .modal-box {
+      width: 100%; max-width: 360px; background: #1b1e23; border: 1.5px solid #e2b714;
+      border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+
+    @media (max-width: 860px) {
+      body, .app-shell { overflow: auto; height: auto; }
+      .layout { grid-template-columns: 1fr; }
+      .map-wrap { height: 420px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- ADMIN REGISTER & LOGIN GATE -->
+  <div id="loginOverlay" class="login-overlay">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="login-shield">🛡️</div>
+        <h1>DISASTER-EVAC ADMIN</h1>
+        <p id="authSubtitle">Register your admin account first, then sign in</p>
+      </div>
+
+      <div class="auth-tabs">
+        <button type="button" id="tabRegisterBtn" class="auth-tab active">📝 Register</button>
+        <button type="button" id="tabLoginBtn" class="auth-tab">🔓 Sign In</button>
+      </div>
+
+      <div id="authInfo" class="login-info"></div>
+      <div id="loginSuccess" class="login-success"></div>
+      <div id="loginError" class="login-error">Invalid username or password.</div>
+
+      <!-- REGISTER FORM -->
+      <form id="registerForm" class="auth-form" autocomplete="off">
+        <div>
+          <label for="regDisplayName">Full Name / Role (Optional)</label>
+          <input id="regDisplayName" type="text" placeholder="e.g. Karthik • SVUCE Admin" maxlength="40" />
+        </div>
+
+        <div>
+          <label for="regUser">Admin Username</label>
+          <input id="regUser" type="text" placeholder="e.g. karthik_admin (min 3 chars)" minlength="3" maxlength="24" required />
+        </div>
+
+        <div>
+          <label for="regPass">Create Password (min 6 chars)</label>
+          <div class="pass-wrap">
+            <input id="regPass" type="password" placeholder="Enter strong password" minlength="6" required />
+            <button type="button" class="pass-toggle" data-toggle-target="regPass">Show</button>
+          </div>
+          <div class="strength-row">
+            <div class="strength-track"><div id="strengthFill" class="strength-fill"></div></div>
+            <span id="strengthLabel" class="strength-label">Min 6</span>
+          </div>
+        </div>
+
+        <div>
+          <label for="regPassConfirm">Confirm Password</label>
+          <div class="pass-wrap">
+            <input id="regPassConfirm" type="password" placeholder="Re-enter password to confirm" minlength="6" required />
+            <button type="button" class="pass-toggle" data-toggle-target="regPassConfirm">Show</button>
+          </div>
+          <div id="regMatchHint" class="match-hint"></div>
+        </div>
+
+        <button type="submit" id="regSubmitBtn" class="btn-gold">✨ Register Admin Account</button>
+      </form>
+
+      <!-- LOGIN FORM -->
+      <form id="loginForm" class="auth-form hidden" autocomplete="off">
+        <div>
+          <label for="loginUser">Admin Username</label>
+          <input id="loginUser" type="text" placeholder="Enter registered username" required />
+        </div>
+
+        <div>
+          <label for="loginPass">Password</label>
+          <div class="pass-wrap">
+            <input id="loginPass" type="password" placeholder="Enter your password" required />
+            <button type="button" class="pass-toggle" data-toggle-target="loginPass">Show</button>
+          </div>
+        </div>
+
+        <button type="submit" id="loginSubmitBtn" class="btn-gold">🔓 Sign In to Admin Console</button>
+      </form>
+
+      <div style="text-align:center; font-size:11px; color:#64748b;">
+        Not an administrator? <a href="/" style="color:#00d2d3; text-decoration:none; font-weight:700;">← Open Student App</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHANGE PASSWORD MODAL -->
+  <div id="passModal" class="modal-backdrop">
+    <form id="changePassForm" class="modal-box" autocomplete="off">
+      <div class="spot-head">
+        <strong style="color:#e2b714; font-size:13px;">🔑 Update Admin Password</strong>
+        <button type="button" id="closePassModalBtn" class="btn-dark btn-xs">✕</button>
+      </div>
+      <div>
+        <label for="currentPassInput">Current Password</label>
+        <input id="currentPassInput" type="password" required />
+      </div>
+      <div>
+        <label for="newPassInput">New Password (min 6 chars)</label>
+        <input id="newPassInput" type="password" minlength="6" required />
+      </div>
+      <div>
+        <label for="confirmNewPassInput">Confirm New Password</label>
+        <input id="confirmNewPassInput" type="password" minlength="6" required />
+      </div>
+      <div id="passModalMsg" style="font-size:11px; color:#94a3b8;">Saved to Firebase for your signed-in admin account.</div>
+      <button type="submit" class="btn-gold">Save New Password</button>
+    </form>
+  </div>
+
+  <!-- MAIN ADMIN DASHBOARD (Unlocked after Login) -->
+  <div id="appShell" class="app-shell">
+    <header>
+      <div>
+        <h1>📡 DISASTER-EVAC • ADMIN MAP, AI &amp; LIVE SOS COMMAND</h1>
+        <span>Monitor student Medical SOS coordinates • Edit existing campus maps &amp; safe zones • Upload new campuses</span>
+      </div>
+      <div class="header-actions">
+        <span id="adminUserBadge" class="admin-user-pill">👤 Admin</span>
+        <span id="sosHeaderBadge" class="sos-badge">🚨 0 Active SOS</span>
+        <button id="notifBtn" class="btn-dark btn-xs">🔔 Enable Alerts</button>
+        <button id="openPassModalBtn" class="btn-dark btn-xs">🔑 Passcode</button>
+        <button id="logoutBtn" class="btn-red btn-xs">🔒 Logout</button>
+        <a href="/" style="color:#e2b714; font-size:12px; font-weight:700; text-decoration:none;">← Student App</a>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <!-- Live Medical SOS Command Panel -->
+        <div id="sosCard" class="card">
+          <h2 class="sos-title">
+            <span>🚨 Live Medical SOS (<span id="sosCount">0</span>)</span>
+            <button id="clearAllSosBtn" class="btn-red btn-xs" style="display:none;">Clear All</button>
+          </h2>
+          <div id="sosList" class="sos-list">
+            <div style="font-size:11px; color:#64748b;">No active SOS alerts. Incoming student SOS coordinates appear here instantly.</div>
+          </div>
+        </div>
+
+        <!-- 1. Edit Existing Map OR Upload New GeoJSON -->
+        <div id="mapSourceCard" class="card">
+          <h2>
+            <span>1. Edit Existing or Upload Map</span>
+            <button id="newMapBtn" class="btn-dark btn-xs" style="display:none;">+ New Map</button>
+          </h2>
+
+          <div id="editingBanner" class="edit-pill">
+            <span id="editingBannerText">✏️ Editing existing map</span>
+            <span style="font-size:10px; color:#86efac;">Existing spots kept</span>
+          </div>
+
+          <div>
+            <label for="existingCampusSelect">Load an already-published campus to add/edit safe spots</label>
+            <div class="row">
+              <select id="existingCampusSelect">
+                <option value="">— Select published campus to edit —</option>
+              </select>
+              <button id="loadExistingBtn" class="btn-gold btn-xs" style="flex:0 0 auto; padding:8px 11px;">✏️ Load</button>
+            </div>
+          </div>
+
+          <div class="divider-label">— or upload / replace GeoJSON file —</div>
+
+          <div>
+            <label for="fileInput">Select .geojson or .json file (roads + grounds/buildings)</label>
+            <input id="fileInput" type="file" accept=".geojson,.json,application/geo+json,application/json" />
+          </div>
+          <div class="row">
+            <div>
+              <label for="campusName">Campus / Area Name</label>
+              <input id="campusName" type="text" placeholder="e.g. SVU Campus" />
+            </div>
+            <div>
+              <label for="campusCity">City</label>
+              <input id="campusCity" type="text" placeholder="e.g. Tirupati" value="Tirupati" />
+            </div>
+          </div>
+          <div class="stats">
+            <div class="stat"><div class="v" id="statRoads">0</div><div class="k">Road Paths</div></div>
+            <div class="stat"><div class="v" id="statCands">0</div><div class="k">AI Candidates</div></div>
+            <div class="stat"><div class="v" id="statSize">0 KB</div><div class="k">Compact Size</div></div>
+          </div>
+          <span class="helper-link" id="copyOverpassBtn">📋 Copy ready-made Overpass Turbo query (for any campus)</span>
+        </div>
+
+        <!-- 2. Add / Find Safe Spots -->
+        <div class="card">
+          <h2>2. Add &amp; Find Safe Spots</h2>
+          <div style="font-size:11px; color:#94a3b8; line-height:1.4;">
+            Load an existing map above and click <b>+ Click Map</b> to add new spots without losing published ones. Drag any green pin on the map to adjust its position.
+          </div>
+          <div class="row">
+            <button id="analyzeBtn" class="btn-cyan" disabled>🤖 Run AI Finder</button>
+            <button id="addSpotModeBtn" class="btn-dark" disabled>📍 + Click Map</button>
+          </div>
+          <div id="statusBox" class="status">Select an existing map to edit, or upload a GeoJSON file.</div>
+        </div>
+
+        <!-- 3. Review & Save Safe Spots -->
+        <div class="card">
+          <h2>3. Safe Spots (<span id="spotCount">0</span>)</h2>
+          <div id="spotList" class="spot-list">
+            <div style="font-size:11px; color:#64748b;">Load a published map or upload a GeoJSON to manage safe spots.</div>
+          </div>
+          <button id="publishBtn" class="btn-green" disabled>🚀 Publish Map &amp; Safe Spots to Firebase</button>
+        </div>
+
+        <!-- 4. Live Maps in Database -->
+        <div class="card">
+          <h2>4. Live Maps in Database (<span id="dbCount">0</span>)</h2>
+          <div id="dbList" class="db-list">
+            <div style="font-size:11px; color:#64748b;">Loading published campuses...</div>
+          </div>
+        </div>
+      </aside>
+
+      <main class="map-wrap">
+        <div id="map"></div>
+        <div class="map-banner" id="mapBanner">Live Command Map • Monitoring SOS alerts &amp; campus safe zones</div>
+      </main>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+    import { getDatabase, ref, set, get, remove, onValue } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBs9ujONnKxT_Gz2qd4em6HEodEKMCqI0s",
+      authDomain: "disaster-evac.firebaseapp.com",
+      databaseURL: "https://disaster-evac-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "disaster-evac",
+      storageBucket: "disaster-evac.firebasestorage.app",
+      messagingSenderId: "606683499940",
+      appId: "1:606683499940:web:1a63c3c475cac76c254531"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    const ADMIN_SESSION_KEY = "disaster_evac_admin_session_v2";
+    let currentAdminUser = null;
+
+    const loginOverlay = document.getElementById("loginOverlay");
+    const authSubtitle = document.getElementById("authSubtitle");
+    const tabRegisterBtn = document.getElementById("tabRegisterBtn");
+    const tabLoginBtn = document.getElementById("tabLoginBtn");
+    const authInfo = document.getElementById("authInfo");
+    const loginSuccess = document.getElementById("loginSuccess");
+    const loginError = document.getElementById("loginError");
+
+    const registerForm = document.getElementById("registerForm");
+    const regDisplayName = document.getElementById("regDisplayName");
+    const regUser = document.getElementById("regUser");
+    const regPass = document.getElementById("regPass");
+    const regPassConfirm = document.getElementById("regPassConfirm");
+    const regMatchHint = document.getElementById("regMatchHint");
+    const strengthFill = document.getElementById("strengthFill");
+    const strengthLabel = document.getElementById("strengthLabel");
+    const regSubmitBtn = document.getElementById("regSubmitBtn");
+
+    const loginForm = document.getElementById("loginForm");
+    const loginUser = document.getElementById("loginUser");
+    const loginPass = document.getElementById("loginPass");
+    const loginSubmitBtn = document.getElementById("loginSubmitBtn");
+    const appShell = document.getElementById("appShell");
+    const adminUserBadge = document.getElementById("adminUserBadge");
+
+    const passModal = document.getElementById("passModal");
+    const changePassForm = document.getElementById("changePassForm");
+    const currentPassInput = document.getElementById("currentPassInput");
+    const newPassInput = document.getElementById("newPassInput");
+    const confirmNewPassInput = document.getElementById("confirmNewPassInput");
+    const passModalMsg = document.getElementById("passModalMsg");
+    const openPassModalBtn = document.getElementById("openPassModalBtn");
+    const closePassModalBtn = document.getElementById("closePassModalBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+
+    // Pure-JS SHA-256 fallback so registration & login also work when opened via file://
+    function sha256Fallback(ascii) {
+      function rightRotate(v, amt) { return (v >>> amt) | (v << (32 - amt)); }
+      const maxWord = Math.pow(2, 32);
+      let result = "";
+      const words = [];
+      const asciiBitLength = ascii.length * 8;
+      const hash = [];
+      const k = [];
+      let primeCounter = 0;
+      const isComposite = {};
+      for (let candidate = 2; primeCounter < 64; candidate++) {
+        if (!isComposite[candidate]) {
+          for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+          hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;
+          k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;
+        }
+      }
+      ascii += "\x80";
+      while ((ascii.length % 64) - 56) ascii += "\x00";
+      for (let i = 0; i < ascii.length; i++) {
+        const j = ascii.charCodeAt(i);
+        words[i >> 2] |= j << (((3 - i) % 4) * 8);
+      }
+      words[words.length] = (asciiBitLength / maxWord) | 0;
+      words[words.length] = asciiBitLength;
+      for (let j = 0; j < words.length;) {
+        const w = words.slice(j, (j += 16));
+        const oldHash = hash.slice(0);
+        for (let i = 0; i < 64; i++) {
+          const w15 = w[i - 15], w2 = w[i - 2];
+          const a = hash[0], e = hash[4];
+          const temp1 = hash[7] + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) + ((e & hash[5]) ^ (~e & hash[6])) + k[i] +
+            (w[i] = i < 16 ? w[i] : (w[i - 16] + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) | 0);
+          const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+          hash.unshift((temp1 + temp2) | 0);
+          hash[4] = (hash[4] + temp1) | 0;
+          hash.pop();
+        }
+        for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+      }
+      for (let i = 0; i < 8; i++) {
+        for (let j = 3; j + 1; j--) {
+          const b = (hash[i] >> (j * 8)) & 255;
+          result += (b < 16 ? "0" : "") + b.toString(16);
+        }
+      }
+      return result;
+    }
+
+    async function sha256Hex(str) {
+      if (window.crypto && window.crypto.subtle) {
+        const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+        return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+      }
+      return sha256Fallback(str);
+    }
+
+    function clearAuthBanners() {
+      loginError.classList.remove("show");
+      loginSuccess.classList.remove("show");
+      authInfo.classList.remove("show");
+    }
+
+    function showAuthMode(mode, infoMsg = "") {
+      clearAuthBanners();
+      const isReg = mode === "register";
+      tabRegisterBtn.classList.toggle("active", isReg);
+      tabLoginBtn.classList.toggle("active", !isReg);
+      registerForm.classList.toggle("hidden", !isReg);
+      loginForm.classList.toggle("hidden", isReg);
+      authSubtitle.textContent = isReg
+        ? "Create your Admin Account (Confirm Password required)"
+        : "Sign in with your registered admin credentials";
+      if (infoMsg) {
+        authInfo.textContent = infoMsg;
+        authInfo.classList.add("show");
+      }
+    }
+
+    tabRegisterBtn.addEventListener("click", () => {
+      showAuthMode("register");
+      regUser.focus();
+    });
+
+    tabLoginBtn.addEventListener("click", () => {
+      showAuthMode("login");
+      (loginUser.value ? loginPass : loginUser).focus();
+    });
+
+    document.querySelectorAll("button[data-toggle-target]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const target = document.getElementById(btn.dataset.toggleTarget);
+        if (!target) return;
+        const showing = target.type === "text";
+        target.type = showing ? "password" : "text";
+        btn.textContent = showing ? "Show" : "Hide";
+      });
+    });
+
+    function updateRegPasswordFeedback() {
+      const p = regPass.value;
+      const c = regPassConfirm.value;
+
+      let score = 0;
+      if (p.length >= 6) score += 1;
+      if (p.length >= 9) score += 1;
+      if (/[0-9]/.test(p) && /[a-zA-Z]/.test(p)) score += 1;
+      if (/[^a-zA-Z0-9]/.test(p)) score += 1;
+
+      if (!p) {
+        strengthFill.style.width = "0%";
+        strengthLabel.textContent = "Min 6";
+        strengthLabel.style.color = "#94a3b8";
+      } else if (p.length < 6) {
+        strengthFill.style.width = "22%";
+        strengthFill.style.background = "#ff4757";
+        strengthLabel.textContent = "Too short";
+        strengthLabel.style.color = "#fca5a5";
+      } else if (score <= 2) {
+        strengthFill.style.width = "55%";
+        strengthFill.style.background = "#e2b714";
+        strengthLabel.textContent = "Fair";
+        strengthLabel.style.color = "#fde68a";
+      } else {
+        strengthFill.style.width = "100%";
+        strengthFill.style.background = "#2ed573";
+        strengthLabel.textContent = "Strong";
+        strengthLabel.style.color = "#86efac";
+      }
+
+      if (!c) {
+        regMatchHint.textContent = "";
+        regMatchHint.className = "match-hint";
+      } else if (p === c) {
+        regMatchHint.textContent = "✓ Passwords match";
+        regMatchHint.className = "match-hint ok";
+      } else {
+        regMatchHint.textContent = "✗ Passwords do not match";
+        regMatchHint.className = "match-hint bad";
+      }
+    }
+
+    regPass.addEventListener("input", updateRegPasswordFeedback);
+    regPassConfirm.addEventListener("input", updateRegPasswordFeedback);
+
+    let dashboardBooted = false;
+    let map = null;
+    let roadLayer = null;
+    let spotMarkersLayer = null;
+    let sosMarkersLayer = null;
+    const sosMarkerById = new Map();
+
+    let optimizedGeoJson = null;
+    let roadNodes = [];
+    let spatialCandidates = [];
+    let safeSpots = [];
+    let mapCenter = [13.6288, 79.4071];
+    let lastAiEngine = "Spatial AI";
+    let addSpotMode = false;
+    let editingCampusId = null;
+    let publishedCampuses = [];
+
+    const knownSosIds = new Set();
+    let sosInitialLoaded = false;
+
+    const mapSourceCard = document.getElementById("mapSourceCard");
+    const editingBanner = document.getElementById("editingBanner");
+    const editingBannerText = document.getElementById("editingBannerText");
+    const newMapBtn = document.getElementById("newMapBtn");
+    const existingCampusSelect = document.getElementById("existingCampusSelect");
+    const loadExistingBtn = document.getElementById("loadExistingBtn");
+    const fileInput = document.getElementById("fileInput");
+    const campusNameInput = document.getElementById("campusName");
+    const campusCityInput = document.getElementById("campusCity");
+    const analyzeBtn = document.getElementById("analyzeBtn");
+    const addSpotModeBtn = document.getElementById("addSpotModeBtn");
+    const publishBtn = document.getElementById("publishBtn");
+    const statusBox = document.getElementById("statusBox");
+    const spotListEl = document.getElementById("spotList");
+    const spotCountEl = document.getElementById("spotCount");
+    const dbListEl = document.getElementById("dbList");
+    const dbCountEl = document.getElementById("dbCount");
+    const mapBanner = document.getElementById("mapBanner");
+    const sosCard = document.getElementById("sosCard");
+    const sosListEl = document.getElementById("sosList");
+    const sosCountEl = document.getElementById("sosCount");
+    const sosHeaderBadge = document.getElementById("sosHeaderBadge");
+    const clearAllSosBtn = document.getElementById("clearAllSosBtn");
+    const notifBtn = document.getElementById("notifBtn");
+
+    function unlockDashboard(account) {
+      currentAdminUser = account && account.username ? account.username : "admin";
+      adminUserBadge.textContent = "👤 " + (account && account.displayName ? account.displayName : currentAdminUser);
+      loginOverlay.classList.add("hidden");
+      appShell.classList.add("authed");
+      if (!dashboardBooted) {
+        dashboardBooted = true;
+        initAdminDashboard();
+      } else if (map) {
+        setTimeout(() => map.invalidateSize(), 120);
+      }
+    }
+
+    // STEP 1: Register a new Admin account with Confirm Password validation
+    registerForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      clearAuthBanners();
+
+      const username = regUser.value.trim().toLowerCase();
+      const displayName = regDisplayName.value.trim() || username;
+      const pass = regPass.value;
+      const confirmPass = regPassConfirm.value;
+
+      if (!/^[a-z0-9_-]{3,24}$/.test(username)) {
+        loginError.textContent = "Username must be 3–24 characters using only letters, numbers, _ or -.";
+        loginError.classList.add("show");
+        return;
+      }
+      if (pass.length < 6) {
+        loginError.textContent = "Password must be at least 6 characters long.";
+        loginError.classList.add("show");
+        return;
+      }
+      if (pass !== confirmPass) {
+        loginError.textContent = "Password and Confirm Password do not match.";
+        loginError.classList.add("show");
+        regPassConfirm.focus();
+        return;
+      }
+
+      regSubmitBtn.disabled = true;
+      regSubmitBtn.textContent = "Creating Account...";
+
+      try {
+        const existingSnap = await get(ref(db, "admin_auth/accounts/" + username));
+        if (existingSnap.exists()) {
+          loginError.textContent = 'Username "' + username + '" is already registered. Please switch to Sign In or choose another username.';
+          loginError.classList.add("show");
+          return;
+        }
+
+        const credHash = await sha256Hex(username + ":" + pass);
+        const now = Date.now();
+        await set(ref(db, "admin_auth/accounts/" + username), {
+          username: username,
+          displayName: displayName,
+          hash: credHash,
+          createdAt: now
+        });
+        // Keep shared command_center.html hash in sync for convenience
+        await set(ref(db, "admin_auth/credHash"), credHash);
+
+        // Reset registration fields & switch directly to Sign In so the user logs in with their new credentials
+        regPass.value = "";
+        regPassConfirm.value = "";
+        updateRegPasswordFeedback();
+
+        showAuthMode("login");
+        loginUser.value = username;
+        loginPass.value = "";
+        loginSuccess.textContent = '✅ Account "' + username + '" registered! Enter your password below to sign in.';
+        loginSuccess.classList.add("show");
+        loginPass.focus();
+      } catch (err) {
+        loginError.textContent = "Registration failed: " + err.message;
+        loginError.classList.add("show");
+      } finally {
+        regSubmitBtn.disabled = false;
+        regSubmitBtn.textContent = "✨ Register Admin Account";
+      }
+    });
+
+    // STEP 2: Sign In with registered Admin username + password
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      clearAuthBanners();
+      loginSubmitBtn.disabled = true;
+      loginSubmitBtn.textContent = "Signing In...";
+
+      try {
+        const username = loginUser.value.trim().toLowerCase();
+        const pass = loginPass.value;
+
+        if (!username || !pass) {
+          loginError.textContent = "Enter both your registered username and password.";
+          loginError.classList.add("show");
+          return;
+        }
+
+        const enteredHash = await sha256Hex(username + ":" + pass);
+        const accSnap = await get(ref(db, "admin_auth/accounts/" + username));
+
+        if (accSnap.exists()) {
+          const account = accSnap.val();
+          if (account && account.hash === enteredHash) {
+            try {
+              sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify({
+                username: username,
+                displayName: account.displayName || username,
+                hash: enteredHash
+              }));
+            } catch (err) {}
+            loginPass.value = "";
+            unlockDashboard(account);
+            return;
+          }
+          loginError.textContent = 'Incorrect password for "' + username + '".';
+          loginError.classList.add("show");
+          return;
+        }
+
+        // Check whether any admin account has been registered yet
+        const allSnap = await get(ref(db, "admin_auth/accounts"));
+        if (!allSnap.exists()) {
+          showAuthMode("register", "No admin accounts are registered yet. Register your account first, then sign in.");
+          regUser.value = username;
+          regPass.focus();
+          return;
+        }
+
+        loginError.textContent = 'No registered admin account found for "' + username + '". Register first or check spelling.';
+        loginError.classList.add("show");
+      } catch (err) {
+        loginError.textContent = "Sign-in failed: " + err.message;
+        loginError.classList.add("show");
+      } finally {
+        loginSubmitBtn.disabled = false;
+        loginSubmitBtn.textContent = "🔓 Sign In to Admin Console";
+      }
+    });
+
+    logoutBtn.addEventListener("click", () => {
+      try { sessionStorage.removeItem(ADMIN_SESSION_KEY); } catch (e) {}
+      currentAdminUser = null;
+      appShell.classList.remove("authed");
+      loginOverlay.classList.remove("hidden");
+      showAuthMode("login");
+      loginPass.value = "";
+      loginPass.focus();
+    });
+
+    openPassModalBtn.addEventListener("click", () => {
+      currentPassInput.value = "";
+      newPassInput.value = "";
+      confirmNewPassInput.value = "";
+      passModalMsg.style.color = "#94a3b8";
+      passModalMsg.textContent = "Updating password for @" + (currentAdminUser || "admin") + ".";
+      passModal.classList.add("show");
+    });
+
+    closePassModalBtn.addEventListener("click", () => passModal.classList.remove("show"));
+
+    changePassForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!currentAdminUser) return;
+      const curr = currentPassInput.value;
+      const next = newPassInput.value;
+      const confirmNext = confirmNewPassInput.value;
+
+      if (next.length < 6) {
+        passModalMsg.style.color = "#fca5a5";
+        passModalMsg.textContent = "New password must be at least 6 characters.";
+        return;
+      }
+      if (next !== confirmNext) {
+        passModalMsg.style.color = "#fca5a5";
+        passModalMsg.textContent = "New Password and Confirm New Password do not match.";
+        return;
+      }
+
+      try {
+        const accSnap = await get(ref(db, "admin_auth/accounts/" + currentAdminUser));
+        if (!accSnap.exists()) {
+          passModalMsg.style.color = "#fca5a5";
+          passModalMsg.textContent = "Account record not found in Firebase.";
+          return;
+        }
+        const account = accSnap.val();
+        const currHash = await sha256Hex(currentAdminUser + ":" + curr);
+        if (currHash !== account.hash) {
+          passModalMsg.style.color = "#fca5a5";
+          passModalMsg.textContent = "Current password is incorrect.";
+          return;
+        }
+        const nextHash = await sha256Hex(currentAdminUser + ":" + next);
+        await set(ref(db, "admin_auth/accounts/" + currentAdminUser + "/hash"), nextHash);
+        await set(ref(db, "admin_auth/credHash"), nextHash);
+        try {
+          sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify({
+            username: currentAdminUser,
+            displayName: account.displayName || currentAdminUser,
+            hash: nextHash
+          }));
+        } catch (err) {}
+        passModalMsg.style.color = "#86efac";
+        passModalMsg.textContent = "✅ Password updated successfully!";
+        setTimeout(() => passModal.classList.remove("show"), 900);
+      } catch (err) {
+        passModalMsg.style.color = "#fca5a5";
+        passModalMsg.textContent = "Update failed: " + err.message;
+      }
+    });
+
+    // Startup Check: resume active tab session -> otherwise open Register first if no accounts exist yet, else Sign In
+    (async () => {
+      try {
+        const raw = sessionStorage.getItem(ADMIN_SESSION_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw);
+          if (saved && saved.username && saved.hash) {
+            const snap = await get(ref(db, "admin_auth/accounts/" + saved.username));
+            if (snap.exists() && snap.val().hash === saved.hash) {
+              unlockDashboard(snap.val());
+              return;
+            }
+          }
+          sessionStorage.removeItem(ADMIN_SESSION_KEY);
+        }
+      } catch (e) {}
+
+      try {
+        const accountsSnap = await get(ref(db, "admin_auth/accounts"));
+        if (!accountsSnap.exists()) {
+          showAuthMode("register", "First-time setup: register your admin account below, then sign in.");
+          regUser.focus();
+        } else {
+          showAuthMode("login");
+          loginUser.focus();
+        }
+      } catch (e) {
+        showAuthMode("register", "Create an admin account below, or switch to Sign In.");
+      }
+    })();
+
+    function escHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function formatTimeAgo(ts) {
+      if (!ts) return "Just now";
+      const diffSec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+      if (diffSec < 60) return diffSec + "s ago";
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return diffMin + "m ago";
+      return Math.floor(diffMin / 60) + "h ago";
+    }
+
+    function playSosChime() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        [880, 1175, 880].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.value = freq;
+          gain.gain.setValueAtTime(0.16, now + idx * 0.16);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.16 + 0.14);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.16);
+          osc.stop(now + idx * 0.16 + 0.15);
+        });
+      } catch (e) {}
+    }
+
+    function updateNotifBtn() {
+      if (!("Notification" in window)) {
+        notifBtn.textContent = "🔔 Unsupported";
+        notifBtn.disabled = true;
+        return;
+      }
+      if (Notification.permission === "granted") {
+        notifBtn.textContent = "🔔 Alerts ON";
+        notifBtn.style.borderColor = "#2ed573";
+        notifBtn.style.color = "#86efac";
+      } else if (Notification.permission === "denied") {
+        notifBtn.textContent = "🔕 Alerts Blocked";
+      } else {
+        notifBtn.textContent = "🔔 Enable Alerts";
+      }
+    }
+
+    function sendDesktopSosNotification(sos) {
+      if (!("Notification" in window) || Notification.permission !== "granted") return;
+      try {
+        const who = sos.studentName || "Student SOS";
+        const lat = Number(sos.lat).toFixed(5);
+        const lng = Number(sos.lng).toFixed(5);
+        const elev = sos.orthoHeightM != null ? (" | H: " + sos.orthoHeightM + "m") : "";
+        new Notification("🚨 MEDICAL SOS: " + who, {
+          body: (sos.status || "INJURED & TRAPPED") + " at " + (sos.campus || "Campus") + " (" + lat + ", " + lng + ")" + elev
+        });
+      } catch (e) {}
+    }
+
+    function setStatus(msg, type = "") {
+      statusBox.textContent = msg;
+      statusBox.className = "status" + (type ? " " + type : "");
+    }
+
+    function distM(lat1, lon1, lat2, lon2) {
+      const R = 6371e3;
+      const p1 = lat1 * Math.PI / 180;
+      const p2 = lat2 * Math.PI / 180;
+      const dp = (lat2 - lat1) * Math.PI / 180;
+      const dl = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function slugify(text) {
+      return text.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || ("campus-" + Date.now());
+    }
+
+    function updateEditModeUI() {
+      if (editingCampusId) {
+        mapSourceCard.classList.add("edit-active");
+        editingBanner.classList.add("show");
+        editingBannerText.textContent = "✏️ Editing: " + (campusNameInput.value.trim() || editingCampusId);
+        newMapBtn.style.display = "inline-block";
+        publishBtn.textContent = "💾 Save Updates to Existing Map (" + safeSpots.length + " Spots)";
+      } else {
+        mapSourceCard.classList.remove("edit-active");
+        editingBanner.classList.remove("show");
+        newMapBtn.style.display = "none";
+        publishBtn.textContent = "🚀 Publish Map & Safe Spots to Firebase";
+      }
+      renderDbList();
+    }
+
+    function resetToNewMapMode() {
+      editingCampusId = null;
+      optimizedGeoJson = null;
+      roadNodes = [];
+      spatialCandidates = [];
+      safeSpots = [];
+      addSpotMode = false;
+      addSpotModeBtn.textContent = "📍 + Click Map";
+      addSpotModeBtn.className = "btn-dark";
+      addSpotModeBtn.disabled = true;
+      analyzeBtn.disabled = true;
+      fileInput.value = "";
+      campusNameInput.value = "";
+      existingCampusSelect.value = "";
+      document.getElementById("statRoads").textContent = "0";
+      document.getElementById("statCands").textContent = "0";
+      document.getElementById("statSize").textContent = "0 KB";
+      if (roadLayer && map) { map.removeLayer(roadLayer); roadLayer = null; }
+      renderSafeSpots();
+      updateEditModeUI();
+      setStatus("Ready for a new map. Load an existing campus above or upload a GeoJSON file.");
+      mapBanner.textContent = "Live Command Map • Monitoring SOS alerts & campus safe zones";
+    }
+
+    function polygonCentroidAndArea(ring) {
+      if (!Array.isArray(ring) || ring.length < 3) return null;
+      let latSum = 0;
+      let lngSum = 0;
+      ring.forEach(c => { lngSum += c[0]; latSum += c[1]; });
+      const cLat = latSum / ring.length;
+      const cLng = lngSum / ring.length;
+      const mPerLat = 111320;
+      const mPerLng = 111320 * Math.cos(cLat * Math.PI / 180);
+      let area2 = 0;
+      for (let i = 0; i < ring.length - 1; i++) {
+        const x1 = (ring[i][0] - cLng) * mPerLng;
+        const y1 = (ring[i][1] - cLat) * mPerLat;
+        const x2 = (ring[i + 1][0] - cLng) * mPerLng;
+        const y2 = (ring[i + 1][1] - cLat) * mPerLat;
+        area2 += (x1 * y2 - x2 * y1);
+      }
+      return { coords: [Number(cLat.toFixed(6)), Number(cLng.toFixed(6))], areaM2: Math.round(Math.abs(area2) / 2) };
+    }
+
+    function nearestRoadDistance(lat, lng) {
+      if (roadNodes.length === 0) return 0;
+      let best = Infinity;
+      const step = Math.max(1, Math.floor(roadNodes.length / 400));
+      for (let i = 0; i < roadNodes.length; i += step) {
+        const d = distM(lat, lng, roadNodes[i][0], roadNodes[i][1]);
+        if (d < best) best = d;
+      }
+      return Math.round(best);
+    }
+
+    function processGeoJson(raw, silent = false) {
+      if (!raw || raw.type !== "FeatureCollection" || !Array.isArray(raw.features)) {
+        throw new Error("Invalid GeoJSON: expected a FeatureCollection.");
+      }
+
+      const compactRoadFeatures = [];
+      const nodeDegree = new Map();
+      const candidates = [];
+      let minLat = 90;
+      let maxLat = -90;
+      let minLng = 180;
+      let maxLng = -180;
+
+      const pushLine = (coords) => {
+        if (!Array.isArray(coords) || coords.length < 2) return;
+        const clean = coords.map(c => [Number(c[0].toFixed(6)), Number(c[1].toFixed(6))]);
+        compactRoadFeatures.push({
+          type: "Feature",
+          properties: {},
+          geometry: { type: "LineString", coordinates: clean }
+        });
+        clean.forEach(c => {
+          const lng = c[0];
+          const lat = c[1];
+          if (lat < minLat) minLat = lat;
+          if (lat > maxLat) maxLat = lat;
+          if (lng < minLng) minLng = lng;
+          if (lng > maxLng) maxLng = lng;
+          const key = lat + "," + lng;
+          nodeDegree.set(key, (nodeDegree.get(key) || 0) + 1);
+        });
+      };
+
+      raw.features.forEach(f => {
+        if (!f || !f.geometry) return;
+        const g = f.geometry;
+        const p = f.properties || {};
+        const isExplicitNonRoad = (p.waterway || p.building || p.natural || p.barrier) && !p.highway;
+        if (g.type === "LineString" && !isExplicitNonRoad) {
+          pushLine(g.coordinates);
+        } else if (g.type === "MultiLineString" && !isExplicitNonRoad) {
+          g.coordinates.forEach(pushLine);
+        }
+      });
+
+      if (compactRoadFeatures.length === 0) {
+        throw new Error("No LineString roads found in this GeoJSON. Export roads (highway) so A* can route.");
+      }
+
+      roadNodes = Array.from(nodeDegree.keys()).map(k => k.split(",").map(Number));
+      mapCenter = [Number(((minLat + maxLat) / 2).toFixed(6)), Number(((minLng + maxLng) / 2).toFixed(6))];
+
+      raw.features.forEach((f, idx) => {
+        if (!f || !f.geometry) return;
+        const p = f.properties || {};
+        const g = f.geometry;
+        const name = p.name || p["name:en"] || p.description || "";
+        const leisure = (p.leisure || "").toLowerCase();
+        const landuse = (p.landuse || "").toLowerCase();
+        const amenity = (p.amenity || "").toLowerCase();
+        const emergency = (p.emergency || "").toLowerCase();
+        const building = (p.building || "").toLowerCase();
+        const levels = Number(p["building:levels"] || 0);
+
+        let info = null;
+        if (g.type === "Polygon" && g.coordinates && g.coordinates[0]) {
+          info = polygonCentroidAndArea(g.coordinates[0]);
+        } else if (g.type === "MultiPolygon" && g.coordinates && g.coordinates[0] && g.coordinates[0][0]) {
+          info = polygonCentroidAndArea(g.coordinates[0][0]);
+        } else if (g.type === "Point" && Array.isArray(g.coordinates)) {
+          info = { coords: [Number(g.coordinates[1].toFixed(6)), Number(g.coordinates[0].toFixed(6))], areaM2: 0 };
+        }
+        if (!info) return;
+
+        const isOpenGround =
+          emergency === "assembly_point" ||
+          ["pitch", "park", "stadium", "track", "playground", "common", "garden"].includes(leisure) ||
+          ["grass", "recreation_ground", "meadow", "village_green"].includes(landuse) ||
+          amenity === "parking" ||
+          /ground|lawn|stadium|field|park|quad|assembly|open/i.test(name);
+
+        const isHighShelter =
+          levels >= 2 ||
+          ["university", "college", "school", "academic", "public", "civic", "hospital"].includes(building) ||
+          /main block|academic|auditorium|library|admin|hostel|block/i.test(name);
+
+        if (!isOpenGround && !isHighShelter) return;
+
+        const roadDist = nearestRoadDistance(info.coords[0], info.coords[1]);
+        if (roadDist > 260) return;
+
+        let score = 0;
+        if (emergency === "assembly_point") score += 60;
+        if (isOpenGround) score += 30 + Math.min(35, info.areaM2 / 120);
+        if (isHighShelter) score += 22 + Math.min(20, levels * 5);
+        if (name) score += 14;
+        score -= roadDist * 0.12;
+
+        candidates.push({
+          id: "C" + idx,
+          name: name || (isOpenGround ? ("Open Ground (" + info.areaM2 + "m²)") : "Sturdy Block"),
+          category: isOpenGround ? "open_ground" : "elevated_building",
+          coords: info.coords,
+          areaM2: info.areaM2,
+          levels: levels,
+          roadDistM: roadDist,
+          tags: [emergency, leisure, landuse, amenity, building].filter(Boolean).join(", "),
+          score: Number(score.toFixed(1))
+        });
+      });
+
+      if (candidates.length === 0) {
+        const hubs = Array.from(nodeDegree.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map(([k, deg]) => ({ coords: k.split(",").map(Number), deg }));
+        const picked = [];
+        for (const h of hubs) {
+          if (picked.every(p => distM(p.coords[0], p.coords[1], h.coords[0], h.coords[1]) > 140)) {
+            picked.push(h);
+          }
+          if (picked.length >= 6) break;
+        }
+        picked.forEach((h, i) => {
+          candidates.push({
+            id: "H" + i,
+            name: "Campus Assembly Junction " + (i + 1),
+            category: i === picked.length - 1 ? "elevated_building" : "open_ground",
+            coords: h.coords,
+            areaM2: 0,
+            levels: 0,
+            roadDistM: 0,
+            tags: "road_junction (degree " + h.deg + ")",
+            score: 40 + h.deg * 5
+          });
+        });
+      }
+
+      candidates.sort((a, b) => b.score - a.score);
+      const uniqueCands = [];
+      for (const c of candidates) {
+        if (uniqueCands.every(u => distM(u.coords[0], u.coords[1], c.coords[0], c.coords[1]) > 65)) {
+          uniqueCands.push(c);
+        }
+        if (uniqueCands.length >= 20) break;
+      }
+
+      optimizedGeoJson = { type: "FeatureCollection", features: compactRoadFeatures };
+      spatialCandidates = uniqueCands;
+
+      const sizeKB = Math.round(JSON.stringify(optimizedGeoJson).length / 1024);
+      document.getElementById("statRoads").textContent = compactRoadFeatures.length;
+      document.getElementById("statCands").textContent = spatialCandidates.length;
+      document.getElementById("statSize").textContent = sizeKB + " KB";
+
+      if (roadLayer) map.removeLayer(roadLayer);
+      roadLayer = L.geoJSON(optimizedGeoJson, { style: { color: "#38bdf8", weight: 2.5, opacity: 0.75 } }).addTo(map);
+      map.fitBounds(roadLayer.getBounds(), { padding: [30, 30] });
+
+      analyzeBtn.disabled = false;
+      addSpotModeBtn.disabled = false;
+      if (!silent) {
+        setStatus("Loaded " + compactRoadFeatures.length + " road segments (" + sizeKB + " KB) and " + spatialCandidates.length + " spatial candidates.", "ok");
+      }
+    }
+
+    async function loadCampusForEdit(campusId) {
+      if (!campusId) return;
+      setStatus('Loading existing campus "' + campusId + '" from Firebase...');
+      try {
+        const snap = await get(ref(db, "campus_data/" + campusId));
+        if (!snap.exists()) {
+          setStatus('Campus "' + campusId + '" was not found in Firebase.', "err");
+          return;
+        }
+        const payload = snap.val();
+        if (!payload || !payload.geojsonStr) {
+          setStatus("Saved campus has no road GeoJSON data.", "err");
+          return;
+        }
+
+        const parsedGeo = typeof payload.geojsonStr === "string"
+          ? JSON.parse(payload.geojsonStr)
+          : payload.geojsonStr;
+
+        editingCampusId = payload.id || campusId;
+        campusNameInput.value = payload.name || campusId;
+        campusCityInput.value = payload.city || "Tirupati";
+        lastAiEngine = payload.aiEngine || "Admin Verified";
+        existingCampusSelect.value = editingCampusId;
+
+        processGeoJson(parsedGeo, true);
+
+        if (Array.isArray(payload.center) && payload.center.length === 2) {
+          mapCenter = payload.center;
+        }
+
+        safeSpots = Array.isArray(payload.safeSpots)
+          ? payload.safeSpots.map(s => ({
+              name: String(s.name || "Safe Zone"),
+              coords: [Number(s.coords[0]), Number(s.coords[1])],
+              idealFor: Array.isArray(s.idealFor) && s.idealFor.length ? [...s.idealFor] : ["earthquake", "fire", "none"],
+              aiReason: String(s.aiReason || "Published safe zone.")
+            }))
+          : [];
+
+        renderSafeSpots();
+        updateEditModeUI();
+        setStatus('✅ Loaded "' + campusNameInput.value + '" with ' + safeSpots.length + ' published safe spots. Click "+ Click Map" to add more, drag pins to move, then click Save Updates!', "ok");
+        mapBanner.textContent = "✏️ Editing " + campusNameInput.value + " (" + safeSpots.length + " safe spots) • Drag any green pin to reposition";
+      } catch (err) {
+        setStatus("Failed to load campus: " + err.message, "err");
+      }
+    }
+
+    function mergeSafeSpots(existing, incoming) {
+      const merged = existing.map(s => ({ ...s, coords: [...s.coords], idealFor: [...s.idealFor] }));
+      let added = 0;
+      incoming.forEach((cand) => {
+        if (!cand || !Array.isArray(cand.coords)) return;
+        const dup = merged.some(m =>
+          distM(m.coords[0], m.coords[1], cand.coords[0], cand.coords[1]) < 25 ||
+          m.name.trim().toLowerCase() === String(cand.name || "").trim().toLowerCase()
+        );
+        if (!dup) {
+          merged.push(cand);
+          added++;
+        }
+      });
+      return { merged, added };
+    }
+
+    function runSpatialFallback() {
+      const openSpots = spatialCandidates.filter(c => c.category === "open_ground").slice(0, 3);
+      const highSpots = spatialCandidates.filter(c => c.category === "elevated_building").slice(0, 2);
+      const selected = [];
+
+      openSpots.forEach((c, idx) => {
+        selected.push({
+          name: c.name || ("Open Safe Zone " + (idx + 1)),
+          coords: c.coords,
+          idealFor: ["earthquake", "fire", "none"],
+          aiReason: c.areaM2 > 0
+            ? ("Open ground (~" + c.areaM2 + " m²), " + c.roadDistM + "m from campus road — low collapse/smoke risk.")
+            : ("High-connectivity campus open junction (" + c.tags + ") for rapid evacuation.")
+        });
+      });
+
+      highSpots.forEach((c) => {
+        selected.push({
+          name: c.name.includes("Roof") ? c.name : (c.name + " (Upper Floor)"),
+          coords: c.coords,
+          idealFor: ["flood", "tsunami", "none"],
+          aiReason: c.levels >= 2
+            ? (c.levels + "-story reinforced structure (" + c.roadDistM + "m from road) suitable for vertical flood/tsunami refuge.")
+            : "Elevated campus structure selected for vertical flood/tsunami shelter."
+        });
+      });
+
+      if (!selected.some(s => s.idealFor.includes("flood")) && selected.length > 0) {
+        selected[selected.length - 1].idealFor = ["earthquake", "fire", "flood", "tsunami", "none"];
+      }
+      return selected;
+    }
+
+    async function runAiSafeSpotFinder() {
+      if (!spatialCandidates.length) return;
+      const keepExisting = safeSpots.length > 0
+        ? confirm("You already have " + safeSpots.length + " safe spots loaded.\n\nClick OK to KEEP existing spots and merge new AI suggestions.\nClick Cancel to REPLACE them with AI suggestions.")
+        : false;
+
+      analyzeBtn.disabled = true;
+      setStatus("Calling server-side Gemini AI (/api/ai-spots) to classify evacuation zones...");
+
+      try {
+        const campusName = campusNameInput.value.trim() || "this campus";
+        const compactList = spatialCandidates.map(c => ({
+          id: c.id,
+          name: c.name,
+          category: c.category,
+          areaM2: c.areaM2,
+          levels: c.levels,
+          roadDistM: c.roadDistM,
+          tags: c.tags
+        }));
+
+        const resp = await fetch("/api/ai-spots", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ campusName: campusName, candidates: compactList })
+        });
+
+        let data = {};
+        try { data = await resp.json(); } catch (parseErr) { data = {}; }
+        if (!resp.ok) throw new Error((data && data.error) || ("HTTP " + resp.status));
+
+        const byId = new Map(spatialCandidates.map(c => [c.id, c]));
+        const mapped = (data.spots || [])
+          .filter(s => byId.has(s.id))
+          .map(s => ({
+            name: String(s.name || byId.get(s.id).name).slice(0, 42),
+            coords: byId.get(s.id).coords,
+            idealFor: Array.isArray(s.idealFor) && s.idealFor.length ? s.idealFor : ["earthquake", "fire", "none"],
+            aiReason: String(s.aiReason || ("Selected by " + (data.model || "Gemini") + " for safe evacuation."))
+          }));
+
+        if (mapped.length === 0) throw new Error("Proxy returned no matching candidate IDs.");
+
+        if (keepExisting) {
+          const { merged, added } = mergeSafeSpots(safeSpots, mapped);
+          safeSpots = merged;
+          setStatus("✅ Kept existing spots and added " + added + " new AI spots (total " + safeSpots.length + ").", "ok");
+        } else {
+          safeSpots = mapped;
+          setStatus("✅ " + (data.model || "Gemini") + " selected " + safeSpots.length + " optimal evacuation spots.", "ok");
+        }
+        lastAiEngine = (data.model || "Gemini") + " + Spatial";
+        renderSafeSpots();
+      } catch (err) {
+        const fallbackSpots = runSpatialFallback();
+        if (keepExisting) {
+          const { merged, added } = mergeSafeSpots(safeSpots, fallbackSpots);
+          safeSpots = merged;
+          setStatus("AI proxy fallback (" + err.message + ") → Kept existing spots & merged " + added + " Spatial AI spots (total " + safeSpots.length + ").", "err");
+        } else {
+          safeSpots = fallbackSpots;
+          setStatus("AI proxy fallback (" + err.message + ") → Spatial AI selected " + safeSpots.length + " safe spots.", "err");
+        }
+        lastAiEngine = "Spatial AI Fallback";
+        renderSafeSpots();
+      } finally {
+        analyzeBtn.disabled = false;
+      }
+    }
+
+    function renderSafeSpots() {
+      if (!spotMarkersLayer) return;
+      spotMarkersLayer.clearLayers();
+      spotCountEl.textContent = safeSpots.length;
+      publishBtn.disabled = !(optimizedGeoJson && safeSpots.length > 0);
+      if (editingCampusId) {
+        publishBtn.textContent = "💾 Save Updates to Existing Map (" + safeSpots.length + " Spots)";
+      }
+
+      if (safeSpots.length === 0) {
+        spotListEl.innerHTML = '<div style="font-size:11px; color:#64748b;">No safe spots yet. Load an existing map, run AI Finder, or click "+ Click Map".</div>';
+        return;
+      }
+
+      spotListEl.innerHTML = "";
+      safeSpots.forEach((spot, idx) => {
+        const isFloodOnly = spot.idealFor.includes("flood") && !spot.idealFor.includes("earthquake");
+        const icon = L.divIcon({
+          className: "",
+          html: '<div class="safe-pin ' + (isFloodOnly ? "flood" : "") + '">' + (idx + 1) + "</div>",
+          iconSize: [26, 26],
+          iconAnchor: [13, 13]
+        });
+
+        const marker = L.marker(spot.coords, { icon, draggable: true })
+          .bindPopup("<b>#" + (idx + 1) + " " + escHtml(spot.name) + "</b><br/><small>" + escHtml(spot.idealFor.filter(x => x !== "none").join(", ")) + "</small><br/><small>Drag pin to reposition</small>")
+          .addTo(spotMarkersLayer);
+
+        marker.on("dragend", (ev) => {
+          const ll = ev.target.getLatLng();
+          safeSpots[idx].coords = [Number(ll.lat.toFixed(6)), Number(ll.lng.toFixed(6))];
+          setStatus('Moved "' + safeSpots[idx].name + '" to ' + safeSpots[idx].coords[0] + ", " + safeSpots[idx].coords[1] + ". Click Save Updates to publish.", "ok");
+        });
+
+        const item = document.createElement("div");
+        item.className = "spot-item";
+        const disasters = ["earthquake", "fire", "flood", "tsunami"];
+        const tagsHtml = disasters.map(d => {
+          const activeClass = spot.idealFor.includes(d) ? " active" : "";
+          return '<button class="tag-btn' + activeClass + '" data-tag="' + d + '" data-idx="' + idx + '">' + d + "</button>";
+        }).join("");
+
+        item.innerHTML =
+          '<div class="spot-head">' +
+            '<span style="font-size:11px; color:#e2b714; font-weight:800; min-width:20px;">#' + (idx + 1) + "</span>" +
+            '<input type="text" value="' + escHtml(spot.name) + '" data-idx="' + idx + '" />' +
+            '<button class="btn-dark btn-xs" title="Locate on map" data-focus="' + idx + '">🎯</button>' +
+            '<button class="btn-red" title="Delete spot" data-del="' + idx + '">✕</button>' +
+          "</div>" +
+          '<div class="tags">' + tagsHtml + "</div>" +
+          '<div class="reason">🤖 ' + escHtml(spot.aiReason || "Manual admin spot") + "</div>";
+        spotListEl.appendChild(item);
+      });
+
+      spotListEl.querySelectorAll("input[data-idx]").forEach(inp => {
+        inp.addEventListener("input", e => {
+          safeSpots[Number(e.target.dataset.idx)].name = e.target.value;
+        });
+      });
+      spotListEl.querySelectorAll("button[data-focus]").forEach(btn => {
+        btn.addEventListener("click", e => {
+          const i = Number(e.currentTarget.dataset.focus);
+          const s = safeSpots[i];
+          if (s && map) map.flyTo(s.coords, 18, { duration: 0.6 });
+        });
+      });
+      spotListEl.querySelectorAll("button[data-del]").forEach(btn => {
+        btn.addEventListener("click", e => {
+          safeSpots.splice(Number(e.currentTarget.dataset.del), 1);
+          renderSafeSpots();
+        });
+      });
+      spotListEl.querySelectorAll("button[data-tag]").forEach(btn => {
+        btn.addEventListener("click", e => {
+          const i = Number(e.currentTarget.dataset.idx);
+          const tag = e.currentTarget.dataset.tag;
+          const list = new Set(safeSpots[i].idealFor);
+          if (list.has(tag)) list.delete(tag); else list.add(tag);
+          list.add("none");
+          safeSpots[i].idealFor = Array.from(list);
+          renderSafeSpots();
+        });
+      });
+    }
+
+    function renderDbList() {
+      dbCountEl.textContent = publishedCampuses.length;
+
+      // Sync top dropdown selector
+      const prevSel = existingCampusSelect.value;
+      existingCampusSelect.innerHTML = '<option value="">— Select published campus to edit —</option>';
+      publishedCampuses.forEach(c => {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = c.name + " (" + (c.spotCount || 0) + " spots)";
+        existingCampusSelect.appendChild(opt);
+      });
+      if (editingCampusId && publishedCampuses.some(c => c.id === editingCampusId)) {
+        existingCampusSelect.value = editingCampusId;
+      } else if (prevSel && publishedCampuses.some(c => c.id === prevSel)) {
+        existingCampusSelect.value = prevSel;
+      }
+
+      if (publishedCampuses.length === 0) {
+        dbListEl.innerHTML = '<div style="font-size:11px; color:#64748b;">No maps uploaded yet.</div>';
+        return;
+      }
+
+      dbListEl.innerHTML = "";
+      publishedCampuses.forEach(c => {
+        const isEditing = editingCampusId === c.id;
+        const row = document.createElement("div");
+        row.className = "db-item" + (isEditing ? " editing" : "");
+        row.innerHTML =
+          '<div class="spot-head">' +
+            '<strong style="font-size:12px; color:' + (isEditing ? "#e2b714" : "#00d2d3") + ';">' + (isEditing ? "✏️ " : "") + escHtml(c.name) + "</strong>" +
+            '<div class="db-actions">' +
+              '<button class="btn-gold btn-xs" data-edit="' + escHtml(c.id) + '">' + (isEditing ? "Reload" : "✏️ Edit") + "</button>" +
+              '<button class="btn-red" data-rm="' + escHtml(c.id) + '">Delete</button>' +
+            "</div>" +
+          "</div>" +
+          '<div class="reason">' + escHtml(c.city || "") + " • " + (c.roadCount || 0) + " roads • <b>" + (c.spotCount || 0) + " safe spots</b> • " + (c.sizeKB || 0) + " KB</div>";
+        dbListEl.appendChild(row);
+      });
+
+      dbListEl.querySelectorAll("button[data-edit]").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          loadCampusForEdit(e.currentTarget.dataset.edit);
+        });
+      });
+
+      dbListEl.querySelectorAll("button[data-rm]").forEach(btn => {
+        btn.addEventListener("click", async (e) => {
+          const id = e.currentTarget.dataset.rm;
+          if (!confirm('Delete campus "' + id + '" from Firebase?')) return;
+          await remove(ref(db, "campus_index/" + id));
+          await remove(ref(db, "campus_data/" + id));
+          if (editingCampusId === id) resetToNewMapMode();
+        });
+      });
+    }
+
+    function initAdminDashboard() {
+      map = L.map("map", { zoomControl: true }).setView([13.6288, 79.4071], 16);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(map);
+      spotMarkersLayer = L.layerGroup().addTo(map);
+      sosMarkersLayer = L.layerGroup().addTo(map);
+      setTimeout(() => map.invalidateSize(), 150);
+
+      updateNotifBtn();
+      notifBtn.addEventListener("click", async () => {
+        if (!("Notification" in window)) return;
+        await Notification.requestPermission();
+        updateNotifBtn();
+        playSosChime();
+      });
+
+      loadExistingBtn.addEventListener("click", () => {
+        const chosen = existingCampusSelect.value;
+        if (!chosen) {
+          setStatus("Choose a published campus from the dropdown first.", "err");
+          return;
+        }
+        loadCampusForEdit(chosen);
+      });
+
+      newMapBtn.addEventListener("click", resetToNewMapMode);
+
+      // Real-time Medical SOS Feed & Map Pin Renderer
+      onValue(ref(db, "sos_reports"), (snap) => {
+        const data = snap.val() || {};
+        const entries = Object.entries(data)
+          .map(([id, v]) => ({ id, ...(v || {}) }))
+          .filter(item => typeof item.lat === "number" && typeof item.lng === "number")
+          .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+        sosMarkersLayer.clearLayers();
+        sosMarkerById.clear();
+        sosCountEl.textContent = entries.length;
+        sosHeaderBadge.textContent = "🚨 " + entries.length + " Active SOS";
+        sosHeaderBadge.className = "sos-badge" + (entries.length > 0 ? " active" : "");
+        sosCard.className = "card" + (entries.length > 0 ? " sos-card-active" : "");
+        clearAllSosBtn.style.display = entries.length > 0 ? "inline-block" : "none";
+
+        let newestIncoming = null;
+        entries.forEach((sos) => {
+          if (sosInitialLoaded && !knownSosIds.has(sos.id) && !newestIncoming) {
+            newestIncoming = sos;
+          }
+          knownSosIds.add(sos.id);
+
+          const latStr = Number(sos.lat).toFixed(6);
+          const lngStr = Number(sos.lng).toFixed(6);
+          const who = sos.studentName ? sos.studentName : "Student SOS";
+          const squadTag = sos.squadCode ? (" • Squad " + sos.squadCode) : "";
+          const elevTag = sos.orthoHeightM != null ? (" | Elev H: " + sos.orthoHeightM + "m") : "";
+          const accTag = sos.accuracy != null ? ("±" + sos.accuracy + "m") : "";
+
+          const sosIcon = L.divIcon({
+            className: "",
+            html: '<div class="sos-map-pin">SOS</div>',
+            iconSize: [32, 32],
+            iconAnchor: [16, 16]
+          });
+
+          const marker = L.marker([sos.lat, sos.lng], { icon: sosIcon })
+            .bindPopup(
+              '<div style="font-size:12px;line-height:1.4;">' +
+                '<b style="color:#ff4757;">🚨 ' + escHtml(who) + "</b><br/>" +
+                "<b>" + escHtml(sos.status || "INJURED & TRAPPED") + "</b><br/>" +
+                "Campus: " + escHtml(sos.campus || "Campus") + escHtml(squadTag) + "<br/>" +
+                "Coords: <code>" + latStr + ", " + lngStr + "</code><br/>" +
+                "Fix: " + escHtml(sos.source || "GPS") + " " + escHtml(accTag) + escHtml(elevTag) +
+              "</div>"
+            )
+            .addTo(sosMarkersLayer);
+          sosMarkerById.set(sos.id, marker);
+        });
+
+        if (entries.length === 0) {
+          sosListEl.innerHTML = '<div style="font-size:11px; color:#64748b;">No active SOS alerts. Incoming student SOS coordinates appear here instantly.</div>';
+        } else {
+          sosListEl.innerHTML = "";
+          entries.forEach((sos) => {
+            const latStr = Number(sos.lat).toFixed(6);
+            const lngStr = Number(sos.lng).toFixed(6);
+            const who = sos.studentName ? sos.studentName : "Student SOS";
+            const squadText = sos.squadCode ? (" • Squad " + sos.squadCode) : "";
+            const elevText = sos.orthoHeightM != null ? (" • H: " + sos.orthoHeightM + "m") : "";
+            const accText = sos.accuracy != null ? (" (±" + sos.accuracy + "m)") : "";
+
+            const cardEl = document.createElement("div");
+            cardEl.className = "sos-item";
+            cardEl.innerHTML =
+              '<div class="spot-head">' +
+                '<strong style="font-size:12px; color:#ff6b6b;">🚨 ' + escHtml(who) + "</strong>" +
+                '<span style="font-size:10px; color:#fca5a5;">' + escHtml(formatTimeAgo(sos.timestamp)) + "</span>" +
+              "</div>" +
+              '<div class="reason" style="color:#f1f5f9;">' + escHtml(sos.status || "INJURED & TRAPPED") + " • " + escHtml(sos.campus || "Campus") + escHtml(squadText) + "</div>" +
+              '<div class="sos-coords">' + latStr + ", " + lngStr + "</div>" +
+              '<div class="reason">' + escHtml(sos.source || "GPS") + escHtml(accText) + escHtml(elevText) + "</div>" +
+              '<div class="sos-actions">' +
+                '<button class="btn-cyan btn-xs" data-locate="' + escHtml(sos.id) + '">🎯 Locate</button>' +
+                '<button class="btn-dark btn-xs" data-copy="' + latStr + "," + lngStr + '">📋 Copy</button>' +
+                '<a class="btn-dark btn-xs" style="text-decoration:none;display:inline-flex;align-items:center;" target="_blank" rel="noopener" href="https://maps.google.com/?q=' + latStr + "," + lngStr + '">🗺️ Maps</a>' +
+                '<button class="btn-green btn-xs" data-resolve="' + escHtml(sos.id) + '">✓ Resolve</button>' +
+              "</div>";
+            sosListEl.appendChild(cardEl);
+          });
+
+          sosListEl.querySelectorAll("button[data-locate]").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const id = btn.dataset.locate;
+              const target = entries.find(x => x.id === id);
+              const marker = sosMarkerById.get(id);
+              if (target) {
+                map.flyTo([target.lat, target.lng], 18, { duration: 0.7 });
+                if (marker) setTimeout(() => marker.openPopup(), 720);
+                mapBanner.textContent = "🚨 Focused on SOS: " + Number(target.lat).toFixed(5) + ", " + Number(target.lng).toFixed(5);
+              }
+            });
+          });
+
+          sosListEl.querySelectorAll("button[data-copy]").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              try {
+                await navigator.clipboard.writeText(btn.dataset.copy);
+                btn.textContent = "✅ Copied";
+                setTimeout(() => { btn.textContent = "📋 Copy"; }, 1400);
+              } catch (e) {}
+            });
+          });
+
+          sosListEl.querySelectorAll("button[data-resolve]").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              const id = btn.dataset.resolve;
+              await remove(ref(db, "sos_reports/" + id));
+            });
+          });
+        }
+
+        if (newestIncoming) {
+          playSosChime();
+          sendDesktopSosNotification(newestIncoming);
+          map.flyTo([newestIncoming.lat, newestIncoming.lng], 18, { duration: 0.75 });
+          const marker = sosMarkerById.get(newestIncoming.id);
+          if (marker) setTimeout(() => marker.openPopup(), 780);
+          mapBanner.textContent = "🚨 NEW MEDICAL SOS RECEIVED (" + (newestIncoming.campus || "Campus") + ")";
+        }
+
+        sosInitialLoaded = true;
+      });
+
+      clearAllSosBtn.addEventListener("click", async () => {
+        if (!confirm("Resolve and clear all active SOS alerts?")) return;
+        await remove(ref(db, "sos_reports"));
+      });
+
+      addSpotModeBtn.addEventListener("click", () => {
+        addSpotMode = !addSpotMode;
+        addSpotModeBtn.textContent = addSpotMode ? "✅ Done Clicking" : "📍 + Click Map";
+        addSpotModeBtn.className = addSpotMode ? "btn-gold" : "btn-dark";
+        mapBanner.textContent = addSpotMode
+          ? "CLICK ANYWHERE ON THE MAP to add a new Safe Spot (existing spots stay intact)"
+          : (editingCampusId ? ("✏️ Editing " + campusNameInput.value + " (" + safeSpots.length + " safe spots)") : "Live Command Map • Monitoring SOS alerts & campus safe zones");
+      });
+
+      map.on("click", (e) => {
+        if (!addSpotMode) return;
+        safeSpots.push({
+          name: "Safe Zone " + (safeSpots.length + 1),
+          coords: [Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6))],
+          idealFor: ["earthquake", "fire", "flood", "tsunami", "none"],
+          aiReason: "Verified and placed manually by campus administrator."
+        });
+        renderSafeSpots();
+        setStatus("Added Safe Zone #" + safeSpots.length + " (total " + safeSpots.length + " spots). Click Save Updates when finished.", "ok");
+      });
+
+      fileInput.addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        if (!campusNameInput.value.trim()) {
+          campusNameInput.value = file.name.replace(/\.(geo)?json$/i, "").replace(/[_-]+/g, " ").toUpperCase();
+        }
+        try {
+          const text = await file.text();
+          const json = JSON.parse(text);
+          processGeoJson(json, true);
+          if (editingCampusId && safeSpots.length > 0) {
+            setStatus("✅ Updated road GeoJSON while preserving all " + safeSpots.length + " existing safe spots!", "ok");
+          } else {
+            safeSpots = [];
+            setStatus("Loaded GeoJSON map. Click \"Run AI Finder\" or \"+ Click Map\" to add safe spots.", "ok");
+          }
+          renderSafeSpots();
+        } catch (err) {
+          setStatus("Upload error: " + err.message, "err");
+        }
+      });
+
+      analyzeBtn.addEventListener("click", runAiSafeSpotFinder);
+
+      publishBtn.addEventListener("click", async () => {
+        const name = campusNameInput.value.trim();
+        const city = campusCityInput.value.trim() || "India";
+        if (!name) {
+          setStatus("Enter a Campus / Area Name before publishing.", "err");
+          return;
+        }
+        const id = editingCampusId || slugify(name);
+        const geojsonStr = JSON.stringify(optimizedGeoJson);
+        const sizeKB = Math.round(geojsonStr.length / 1024);
+        if (sizeKB > 8500) {
+          setStatus("Map is " + sizeKB + " KB (too large for a single mobile payload). Export a tighter campus area.", "err");
+          return;
+        }
+
+        publishBtn.disabled = true;
+        try {
+          let spotsToSave = safeSpots;
+
+          // Safety guard: if publishing under an existing campus ID without having loaded it first, offer to merge instead of wiping published spots
+          if (!editingCampusId) {
+            const existingSnap = await get(ref(db, "campus_data/" + id));
+            if (existingSnap.exists()) {
+              const existingSpots = existingSnap.val()?.safeSpots;
+              if (Array.isArray(existingSpots) && existingSpots.length > 0) {
+                const mergeChoice = confirm(
+                  'A published map "' + name + '" already exists with ' + existingSpots.length + ' safe spots.\n\n' +
+                  'Click OK to MERGE and keep all ' + existingSpots.length + ' existing spots + your ' + safeSpots.length + ' new spots.\n' +
+                  'Click Cancel to REPLACE them with only your current ' + safeSpots.length + ' spots.'
+                );
+                if (mergeChoice) {
+                  const res = mergeSafeSpots(existingSpots, safeSpots);
+                  spotsToSave = res.merged;
+                  safeSpots = spotsToSave;
+                  renderSafeSpots();
+                }
+              }
+            }
+          }
+
+          setStatus('Saving "' + name + '" (' + spotsToSave.length + " safe spots, " + sizeKB + " KB) to Firebase...");
+          const now = Date.now();
+          await set(ref(db, "campus_data/" + id), {
+            id: id,
+            name: name,
+            city: city,
+            center: mapCenter,
+            safeSpots: spotsToSave,
+            geojsonStr: geojsonStr,
+            aiEngine: lastAiEngine,
+            updatedAt: now
+          });
+          await set(ref(db, "campus_index/" + id), {
+            id: id,
+            name: name,
+            city: city,
+            center: mapCenter,
+            spotCount: spotsToSave.length,
+            roadCount: optimizedGeoJson.features.length,
+            aiEngine: lastAiEngine,
+            sizeKB: sizeKB,
+            updatedAt: now
+          });
+
+          editingCampusId = id;
+          updateEditModeUI();
+          setStatus('✅ Saved "' + name + '" with ' + spotsToSave.length + " safe spots! Changes are live in the student app immediately.", "ok");
+        } catch (err) {
+          setStatus("Firebase write failed: " + err.message + ". Check Firebase Realtime Database rules.", "err");
+        } finally {
+          publishBtn.disabled = false;
+        }
+      });
+
+      onValue(ref(db, "campus_index"), (snap) => {
+        const data = snap.val() || {};
+        publishedCampuses = Object.values(data).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        renderDbList();
+      });
+
+      document.getElementById("copyOverpassBtn").addEventListener("click", async () => {
+        const query = [
+          "[out:json][timeout:25];",
+          "(",
+          '  way["highway"]({{bbox}});',
+          '  way["leisure"~"pitch|park|stadium|track|playground"]({{bbox}});',
+          '  way["landuse"~"grass|recreation_ground"]({{bbox}});',
+          '  node["emergency"="assembly_point"]({{bbox}});',
+          '  way["building"]({{bbox}});',
+          ");",
+          "out body;",
+          ">;",
+          "out skel qt;"
+        ].join("\n");
+        try {
+          await navigator.clipboard.writeText(query);
+          setStatus("📋 Copied Overpass Turbo query! Open overpass-turbo.eu, zoom to any campus, paste, click Run → Export → GeoJSON.", "ok");
+        } catch (err) {
+          prompt("Copy this Overpass Turbo query:", query);
+        }
+      });
+    }
+  </script>
+</body>
+</html>

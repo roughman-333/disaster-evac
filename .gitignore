@@ -1,0 +1,14 @@
+﻿# Ignore secrets and build outputs
+firebase_key.json
+.env
+*.env
+*.jks
+*.key
+*.p12
+*.p8
+node_modules/
+dist/
+.expo/
+.vercel/
+web-build/
+.DS_Store

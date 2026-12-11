@@ -1,0 +1,50 @@
+{
+  "expo": {
+    "name": "Disaster Evac",
+    "slug": "disaster-evac",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#323437",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#323437"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.karthik.disasterhelp"
+    },
+    "android": {
+      "package": "com.karthik.disasterhelp",
+      "adaptiveIcon": {
+        "backgroundColor": "#323437",
+        "foregroundImage": "./assets/android-icon-foreground.png"
+      },
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "VIBRATE",
+        "WAKE_LOCK"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-asset",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Disaster Evac to use your location for real-time CORS/GPS evacuation routing."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "a30c46d6-e57d-4dad-a604-f309ba846802"
+      }
+    }
+  }
+}
