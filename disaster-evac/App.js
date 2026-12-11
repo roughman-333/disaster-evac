@@ -859,6 +859,7 @@ function scoreSafeSpotAI(
   if (routeCost === Infinity) {
     return {
       score: 0,
+      evacPriority: -Infinity,
       escapeExits,
       orthoHeightM: spotOrthoH,
       deltaH,
@@ -878,9 +879,8 @@ function scoreSafeSpotAI(
     if (margin < minMargin) minMargin = margin;
   });
   const hazardClearancePts = minMargin <= 0 ? 0 : Math.min(12, Math.round((minMargin / 45) * 12));
-  const distDeduct = Math.min(8, routeCost / 65);
-  const riskDeduct = Math.min(5, routeRiskPenalty / 25);
-  const routePts = Math.max(0, Math.round(13 - distDeduct - riskDeduct));
+  const riskDeduct = Math.min(13, routeRiskPenalty / 15);
+  const routePts = Math.max(0, Math.round(13 - riskDeduct));
   const crowdPts = Math.min(10, verifyCount * 4);
 
   let sitePts = 0;
@@ -907,8 +907,11 @@ function scoreSafeSpotAI(
     summary = `${effectiveAreaSqM}m² (~${capacityStudents} ppl) • ${effClearance}m safe gap • ${escapeExits} exits`;
   }
 
+  const finalScore = Math.max(1, Math.min(100, sitePts + corsDatumPts + hazardClearancePts + routePts + crowdPts));
+  const evacPriority = Number((finalScore - (routeCost / 25)).toFixed(2));
   return {
-    score: Math.max(1, Math.min(100, sitePts + corsDatumPts + hazardClearancePts + routePts + crowdPts)),
+    score: finalScore,
+    evacPriority,
     escapeExits,
     orthoHeightM: spotOrthoH,
     deltaH,
@@ -941,6 +944,7 @@ function computeBestSafeRoute(
   let bestRoute = [];
   let bestWalkCost = Infinity;
   let bestAiScore = -1;
+  let bestPriority = -Infinity;
   let bestName = validSpots[0]?.name || null;
   const spotScores = {};
   validSpots.forEach((spot) => {
@@ -955,8 +959,9 @@ function computeBestSafeRoute(
     spotScores[spot.name] = { ...aiMeta, cost: res.cost };
     if (lockedSpotName && spot.name !== lockedSpotName) return;
     if (res.path.length > 0 && res.cost !== Infinity) {
-      const isBetter = aiMeta.score > bestAiScore || (aiMeta.score === bestAiScore && res.cost < bestWalkCost);
+      const isBetter = aiMeta.evacPriority > bestPriority || (aiMeta.evacPriority === bestPriority && res.cost < bestWalkCost);
       if (isBetter) {
+        bestPriority = aiMeta.evacPriority;
         bestAiScore = aiMeta.score;
         bestWalkCost = res.cost;
         bestRoute = res.path;
@@ -3234,9 +3239,9 @@ export default function App() {
   );
   const eligibleEmergencySpots = matchingEmergencySpots.length > 0 ? matchingEmergencySpots : indexedActiveSpots;
   const sortedEmergencySpots = [...eligibleEmergencySpots].sort((a, b) => {
-    const scoreA = aiSpotScores[a.name]?.score ?? -1;
-    const scoreB = aiSpotScores[b.name]?.score ?? -1;
-    if (scoreA !== scoreB) return scoreB - scoreA;
+    const prioA = aiSpotScores[a.name]?.evacPriority ?? ((aiSpotScores[a.name]?.score ?? 0) - (a.dist / 25));
+    const prioB = aiSpotScores[b.name]?.evacPriority ?? ((aiSpotScores[b.name]?.score ?? 0) - (b.dist / 25));
+    if (prioA !== prioB) return prioB - prioA;
     return a.dist - b.dist;
   });
   const topFiveSpots = sortedEmergencySpots.slice(0, 5);
