@@ -2,7 +2,7 @@ import { WebView } from 'react-native-webview';
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import {
   StyleSheet, Text, View, TouchableOpacity, Pressable,
-  SafeAreaView, Platform, ActivityIndicator, Animated,
+  SafeAreaView, Platform, ActivityIndicator, Animated, Easing,
   TextInput, ScrollView, Vibration, StatusBar
 } from 'react-native';
 import { BlurView } from 'expo-blur';
@@ -813,62 +813,124 @@ function calculateAStarRoute(graph, startId, goalId, activeDisaster, obstacles =
   }
   return { path: [], cost: Infinity, riskPenalty: Infinity };
 }
-function scoreSafeSpotAI(spot, graph, goalNodeId, disasterType, obstacles, bufferM, verifyCount = 0, routeCost = Infinity, routeRiskPenalty = 0, baselineOrthoH = CAMPUS_BASELINE_ORTHO_H) {
+function scoreSafeSpotAI(
+  spot,
+  graph,
+  goalNodeId,
+  disasterType,
+  obstacles,
+  bufferM,
+  verifyCount = 0,
+  routeCost = Infinity,
+  routeRiskPenalty = 0,
+  baselineOrthoH = CAMPUS_BASELINE_ORTHO_H,
+  corsControlPoints = CORS_CONTROL_POINTS
+) {
   const isVerticalThreat = disasterType === 'flood' || disasterType === 'tsunami';
   const matchesDisaster = Array.isArray(spot.idealFor) && spot.idealFor.includes(disasterType);
-  const escapeExits = goalNodeId && graph[goalNodeId] ? graph[goalNodeId].edges.length : 1;
+  const graphExits = goalNodeId && graph[goalNodeId] ? graph[goalNodeId].edges.length : 1;
+  const escapeExits = Math.max(graphExits, Number(spot.exitCount) || 1);
   const nameLower = String(spot.name || '').toLowerCase();
   const inferredElevated = spot.isElevatedRefuge ?? /roof|block|floor|tower|hill|terrace|building/.test(nameLower);
   const spotOrthoH = Number.isFinite(Number(spot.orthoHeightM))
     ? Number(spot.orthoHeightM)
     : Number((baselineOrthoH + (inferredElevated ? 9.5 : 0.4)).toFixed(1));
   const deltaH = Number((spotOrthoH - baselineOrthoH).toFixed(1));
+
+  // Measure CORS geodetic anchoring distance against active campus Control Points
+  let nearestCpDistM = Number.isFinite(Number(spot.corsNearestDistM)) ? Number(spot.corsNearestDistM) : Infinity;
+  let nearestCpId = spot.corsAnchorId || null;
+  if (Array.isArray(corsControlPoints) && corsControlPoints.length > 0 && Array.isArray(spot.coords)) {
+    corsControlPoints.forEach(cp => {
+      if (!cp || !Array.isArray(cp.coords)) return;
+      const d = getDistanceInMeters(spot.coords[0], spot.coords[1], cp.coords[0], cp.coords[1]);
+      if (d < nearestCpDistM) {
+        nearestCpDistM = Math.round(d);
+        nearestCpId = cp.id || 'CORS-CP';
+      }
+    });
+  }
+  const isCorsAnchored = Boolean(spot.corsAnchored || (Number.isFinite(nearestCpDistM) && nearestCpDistM <= 1200));
+  const isPrecisionFix = bufferM <= 2.5;
+  const corsDatumPts = isCorsAnchored
+    ? (nearestCpDistM <= 450 ? (isPrecisionFix ? 10 : 7) : (isPrecisionFix ? 8 : 5))
+    : (isPrecisionFix ? 5 : 2);
+
   if (routeCost === Infinity) {
     return {
       score: 0,
       escapeExits,
       orthoHeightM: spotOrthoH,
       deltaH,
-      summary: 'Blocked under current safety buffer'
+      corsAnchored: isCorsAnchored,
+      nearestCpId,
+      nearestCpDistM: Number.isFinite(nearestCpDistM) ? nearestCpDistM : null,
+      capacityStudents: Number(spot.capacityStudents) || null,
+      summary: 'Blocked under current ±' + bufferM.toFixed(2) + 'm buffer'
     };
   }
+
+  // Live obstacle clearance minus active GNSS/CORS uncertainty buffer
   let minMargin = 60;
   obstacles.forEach(obs => {
     const d = getDistanceInMeters(spot.coords[0], spot.coords[1], obs.lat, obs.lng);
     const margin = d - ((obs.radius || 18) + bufferM);
     if (margin < minMargin) minMargin = margin;
   });
-  const clearancePts = minMargin <= 0 ? 0 : Math.min(15, Math.round((minMargin / 45) * 15));
-  const distDeduct = Math.min(9, routeCost / 60);
-  const riskDeduct = Math.min(6, routeRiskPenalty / 25);
-  const routePts = Math.max(0, Math.round(15 - distDeduct - riskDeduct));
+  const hazardClearancePts = minMargin <= 0 ? 0 : Math.min(12, Math.round((minMargin / 45) * 12));
+  const distDeduct = Math.min(8, routeCost / 65);
+  const riskDeduct = Math.min(5, routeRiskPenalty / 25);
+  const routePts = Math.max(0, Math.round(13 - distDeduct - riskDeduct));
   const crowdPts = Math.min(10, verifyCount * 4);
+
   let sitePts = 0;
   let summary = '';
+  const openArea = Number(spot.openAreaSqM) || (matchesDisaster ? 2000 : 800);
+  // Shrink effective radius by active GNSS/CORS buffer so CORS demonstrably preserves usable safe area
+  const eqRadiusM = Math.sqrt(Math.max(100, openArea) / Math.PI);
+  const effectiveAreaSqM = Math.round(Math.PI * Math.pow(Math.max(3, eqRadiusM - bufferM * 0.5), 2));
+  const capacityStudents = Number(spot.capacityStudents) || Math.max(15, Math.round(effectiveAreaSqM / 2));
+
   if (isVerticalThreat) {
-    const elevPts = deltaH <= 0 ? 4 : Math.min(35, Math.round((deltaH / 10) * 35));
-    const refugePts = (inferredElevated || matchesDisaster) ? 15 : 4;
-    const exitPts = Math.min(10, escapeExits * 3);
+    const elevPts = deltaH <= 0 ? 3 : Math.min(32, Math.round((deltaH / 10) * 32));
+    const refugePts = (inferredElevated || matchesDisaster) ? 14 : 4;
+    const exitPts = Math.min(9, escapeExits * 3);
     sitePts = elevPts + refugePts + exitPts;
-    summary = `EGM2008 H:${spotOrthoH}m (${deltaH >= 0 ? '+' : ''}${deltaH}m) • ${escapeExits} exits`;
+    summary = `EGM2008 H:${spotOrthoH}m (${deltaH >= 0 ? '+' : ''}${deltaH}m) • ~${capacityStudents} cap • ${escapeExits} exits`;
   } else {
-    const openArea = Number(spot.openAreaSqM) || (matchesDisaster ? 2000 : 800);
-    const clearance = Number(spot.buildingClearanceM) || (matchesDisaster ? 20 : 6);
-    const areaPts = Math.min(25, Math.round((openArea / 4000) * 25));
-    const bldgPts = Math.min(15, Math.round((clearance / 30) * 15));
-    const exitPts = Math.min(20, escapeExits * 6);
+    const rawClearance = Number(spot.buildingClearanceM) || (matchesDisaster ? 20 : 6);
+    const effClearance = Math.max(0, Math.round(rawClearance - bufferM));
+    const areaPts = Math.min(22, Math.round((effectiveAreaSqM / 4000) * 22));
+    const bldgPts = Math.min(18, Math.round((effClearance / 28) * 18));
+    const exitPts = Math.min(15, escapeExits * 5);
     sitePts = areaPts + bldgPts + exitPts;
-    summary = `${openArea}m² open • ${clearance}m gap • ${escapeExits} exits`;
+    summary = `${effectiveAreaSqM}m² (~${capacityStudents} ppl) • ${effClearance}m safe gap • ${escapeExits} exits`;
   }
+
   return {
-    score: Math.max(1, Math.min(100, sitePts + clearancePts + routePts + crowdPts)),
+    score: Math.max(1, Math.min(100, sitePts + corsDatumPts + hazardClearancePts + routePts + crowdPts)),
     escapeExits,
     orthoHeightM: spotOrthoH,
     deltaH,
+    corsAnchored: isCorsAnchored,
+    nearestCpId,
+    nearestCpDistM: Number.isFinite(nearestCpDistM) ? nearestCpDistM : null,
+    capacityStudents,
     summary
   };
 }
-function computeBestSafeRoute(graph, originCoords, disasterType, obstacles, bufferM, safeSpotsList, lockedSpotName = null, spotStatsMap = {}, baselineOrthoH = CAMPUS_BASELINE_ORTHO_H) {
+function computeBestSafeRoute(
+  graph,
+  originCoords,
+  disasterType,
+  obstacles,
+  bufferM,
+  safeSpotsList,
+  lockedSpotName = null,
+  spotStatsMap = {},
+  baselineOrthoH = CAMPUS_BASELINE_ORTHO_H,
+  corsControlPoints = CORS_CONTROL_POINTS
+) {
   if (!originCoords || !disasterType || disasterType === 'none' || !Array.isArray(safeSpotsList) || safeSpotsList.length === 0) {
     return { path: [], cost: Infinity, targetName: null, aiScore: 0, spotScores: {} };
   }
@@ -888,7 +950,7 @@ function computeBestSafeRoute(graph, originCoords, disasterType, obstacles, buff
     const spotKey = getSpotKey(spot.name, origIdx);
     const verifyCount = spotStatsMap?.[spotKey]?.count || 0;
     const aiMeta = scoreSafeSpotAI(
-      spot, graph, goalNode, disasterType, obstacles, bufferM, verifyCount, res.cost, res.riskPenalty, baselineOrthoH
+      spot, graph, goalNode, disasterType, obstacles, bufferM, verifyCount, res.cost, res.riskPenalty, baselineOrthoH, corsControlPoints
     );
     spotScores[spot.name] = { ...aiMeta, cost: res.cost };
     if (lockedSpotName && spot.name !== lockedSpotName) return;
@@ -1110,6 +1172,8 @@ export default function App() {
   const [activeCampusGeoJson, setActiveCampusGeoJson] = useState(campusData);
   const [activeSafeSpots, setActiveSafeSpots] = useState(DEFAULT_SVU_SPOTS);
   const [activeCampusCenter, setActiveCampusCenter] = useState(DEFAULT_SVU_CENTER);
+  const [activeCorsControlPoints, setActiveCorsControlPoints] = useState(CORS_CONTROL_POINTS);
+  const [activeBaselineOrthoH, setActiveBaselineOrthoH] = useState(CAMPUS_BASELINE_ORTHO_H);
   const [campusSwitchKey, setCampusSwitchKey] = useState(0);
   const [isMapPickerOpen, setIsMapPickerOpen] = useState(false);
   const [mapSearchQuery, setMapSearchQuery] = useState('');
@@ -1152,6 +1216,8 @@ export default function App() {
   const [obstacles, setObstacles] = useState(Array.isArray(cachedState.obstacles) ? cachedState.obstacles : []);
   const [currentRoute, setCurrentRoute] = useState([]);
   const [selectedSpotName, setSelectedSpotName] = useState(null);
+  const [isSafeSpotsOpen, setIsSafeSpotsOpen] = useState(false);
+  const safeSpotsSlideAnim = useRef(new Animated.Value(0)).current;
   const [autoSpotName, setAutoSpotName] = useState('Cricket Ground');
   const [aiSpotScores, setAiSpotScores] = useState({});
   const [totalDistance, setTotalDistance] = useState(0);
@@ -1335,6 +1401,25 @@ export default function App() {
 
   const isEmergency = Boolean(activeDisaster && activeDisaster !== 'none');
   const isFieldReplayOpen = demoMode && showFieldProof && TOTAL_REPLAY_EPOCHS > 1;
+
+  const toggleSafeSpotsDrawer = () => {
+    const nextOpen = !isSafeSpotsOpen;
+    setIsSafeSpotsOpen(nextOpen);
+    triggerHaptic('tap');
+    Animated.timing(safeSpotsSlideAnim, {
+      toValue: nextOpen ? 1 : 0,
+      duration: 260,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: Platform.OS !== 'web'
+    }).start();
+  };
+
+  useEffect(() => {
+    if (!isEmergency || isFieldReplayOpen) {
+      setIsSafeSpotsOpen(false);
+      safeSpotsSlideAnim.setValue(0);
+    }
+  }, [isEmergency, isFieldReplayOpen, safeSpotsSlideAnim]);
 
   // Auto-filter expired user-reported hazards AND ignore legacy stuck user_reported items without expiresAt
   const activeObstacles = useMemo(() => {
@@ -1525,7 +1610,7 @@ export default function App() {
       clearTimeout(window.__campusSwapTimer);
     }
 
-    const startTransition = (campusId, campusName, newCenter, parsedSpots, geoOrStr) => {
+    const startTransition = (campusId, campusName, newCenter, parsedSpots, geoOrStr, corsCps = [], baseOrthoH = CAMPUS_BASELINE_ORTHO_H) => {
       setIsMapPickerOpen(false);
       setActiveCampusName(campusName);
       setActiveCampusCenter(newCenter);
@@ -1543,6 +1628,8 @@ export default function App() {
           setActiveCampusId(campusId);
           setActiveCampusGeoJson(parsedGeo);
           setActiveSafeSpots(parsedSpots);
+          setActiveCorsControlPoints(Array.isArray(corsCps) ? corsCps : []);
+          setActiveBaselineOrthoH(Number.isFinite(Number(baseOrthoH)) ? Number(baseOrthoH) : CAMPUS_BASELINE_ORTHO_H);
           setAutoSpotName(parsedSpots[0]?.name || 'Safe Zone');
           if (moveMarkerToNewCampus) {
             if (navModeRef.current === 'gps') {
@@ -1569,7 +1656,9 @@ export default function App() {
         'SVU Campus',
         DEFAULT_SVU_CENTER,
         DEFAULT_SVU_SPOTS,
-        campusData
+        campusData,
+        CORS_CONTROL_POINTS,
+        CAMPUS_BASELINE_ORTHO_H
       );
       return;
     }
@@ -1591,12 +1680,16 @@ export default function App() {
       const newCenter = Array.isArray(payload.center) && payload.center.length === 2
         ? payload.center
         : (Array.isArray(meta.center) ? meta.center : DEFAULT_SVU_CENTER);
+      const payloadCps = Array.isArray(payload.corsControlPoints) ? payload.corsControlPoints : [];
+      const payloadBaseH = Number.isFinite(Number(payload.baselineOrthoH)) ? Number(payload.baselineOrthoH) : CAMPUS_BASELINE_ORTHO_H;
       startTransition(
         meta.id,
         payload.name || meta.name || meta.id,
         newCenter,
         parsedSpots,
-        payload.geojsonStr
+        payload.geojsonStr,
+        payloadCps,
+        payloadBaseH
       );
     };
 
@@ -2463,7 +2556,8 @@ export default function App() {
       activeSafeSpots,
       selectedSpotName,
       safeSpotStats,
-      Number(orthoHeight) || CAMPUS_BASELINE_ORTHO_H
+      Number(activeBaselineOrthoH) || Number(orthoHeight) || CAMPUS_BASELINE_ORTHO_H,
+      activeCorsControlPoints
     );
     setAiSpotScores(best.spotScores || {});
     setCurrentRoute(best.path);
@@ -2513,7 +2607,7 @@ export default function App() {
       prevDisasterRef.current = activeDisaster;
       speakCue(`${prefix} Head ${distMeters} meters ${dirWord} toward ${activeTarget.name}.`);
     }
-  }, [campusGraph, activeSafeSpots, START_NODE, activeDisaster, activeObstacles, selectedSpotName, userLocation, isRecalculating, userHazardBufferM, safeSpotStats, orthoHeight]);
+  }, [campusGraph, activeSafeSpots, START_NODE, activeDisaster, activeObstacles, selectedSpotName, userLocation, isRecalculating, userHazardBufferM, safeSpotStats, orthoHeight, activeBaselineOrthoH, activeCorsControlPoints]);
 
   // 5. Firebase Realtime Listeners (Alerts, Obstacles, CORS Telemetry, AND Multi-Campus Directory)
   useEffect(() => {
@@ -2621,6 +2715,8 @@ export default function App() {
             setActiveCampusGeoJson(parsedGeo);
             setActiveSafeSpots(parsedSpots);
             setActiveCampusCenter(newCenter);
+            setActiveCorsControlPoints(Array.isArray(payload.corsControlPoints) ? payload.corsControlPoints : []);
+            setActiveBaselineOrthoH(Number.isFinite(Number(payload.baselineOrthoH)) ? Number(payload.baselineOrthoH) : CAMPUS_BASELINE_ORTHO_H);
             setAutoSpotName(parsedSpots[0]?.name || 'Safe Zone');
             setCampusSwitchKey((k) => k + 1);
           } catch (e) {}
@@ -2682,6 +2778,8 @@ export default function App() {
             : DEFAULT_SVU_SPOTS;
           setActiveCampusGeoJson(parsedGeo);
           setActiveSafeSpots(parsedSpots);
+          setActiveCorsControlPoints(Array.isArray(payload.corsControlPoints) ? payload.corsControlPoints : []);
+          if (Number.isFinite(Number(payload.baselineOrthoH))) setActiveBaselineOrthoH(Number(payload.baselineOrthoH));
           if (payload.name) setActiveCampusName(payload.name);
         } catch (e) {}
       });
@@ -3306,6 +3404,13 @@ export default function App() {
                             <span style={{ color: '#facc15', fontSize: '10px' }}>{aiSpotScores[spot.name].summary}</span><br />
                           </>
                         )}
+                        {aiSpotScores[spot.name]?.corsAnchored && (
+                          <>
+                            <span style={{ color: '#38bdf8', fontSize: '10px', fontWeight: 'bold' }}>
+                              📡 CORS-Anchored{aiSpotScores[spot.name]?.nearestCpId ? ` (${aiSpotScores[spot.name].nearestCpId}${aiSpotScores[spot.name]?.nearestCpDistM != null ? `, ${aiSpotScores[spot.name].nearestCpDistM}m` : ''})` : ''}
+                            </span><br />
+                          </>
+                        )}
                         <span style={{ color: stat.count > 0 ? '#4ade80' : '#cbd5e1', fontSize: '10.5px', fontWeight: 'bold' }}>
                           {stat.count > 0
                             ? `✅ Verified safe by ${stat.count} ${stat.count === 1 ? 'person' : 'people'}`
@@ -3502,7 +3607,7 @@ export default function App() {
                 triggerHaptic('tap');
               }}
             />
-            {(activeCampusId === BUNDLED_SVU_META.id || isFieldReplayOpen) && CORS_CONTROL_POINTS.map((cp) => (
+            {(isFieldReplayOpen ? CORS_CONTROL_POINTS : activeCorsControlPoints).map((cp) => (
               <Marker
                 key={cp.id}
                 position={cp.coords}
@@ -3848,49 +3953,98 @@ export default function App() {
       </View>
 
       {isEmergency && !isFieldReplayOpen ? (
-        <View style={styles.sideMenu}>
-          <Text selectable={false} style={styles.sideMenuHeader}>
-            NEAREST {nearestFiveSpots.length} SAFE SPOTS{eligibleEmergencySpots.length > 5 ? ` / ${eligibleEmergencySpots.length}` : ''}
-          </Text>
-          {selectedSpotName && (
-            <TouchableOpacity
-              style={[styles.sideMenuBtn, { borderColor: '#2ed573', paddingVertical: 7 }]}
-              onPress={() => setSelectedSpotName(null)}
-            >
-              <Text selectable={false} style={{ color: '#2ed573', fontSize: 10, fontWeight: 'bold', textAlign: 'center' }}>
-                ↺ AUTO-NEAREST
-              </Text>
-            </TouchableOpacity>
-          )}
-          <ScrollView
-            style={styles.sideMenuScroll}
-            contentContainerStyle={styles.sideMenuScrollContent}
-            showsVerticalScrollIndicator={true}
-            nestedScrollEnabled={true}
+        <Animated.View
+          pointerEvents="box-none"
+          style={[
+            styles.sideMenuDrawerWrap,
+            {
+              transform: [
+                {
+                  translateX: safeSpotsSlideAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-166, 0]
+                  })
+                }
+              ]
+            }
+          ]}
+        >
+          <Animated.View
+            pointerEvents={isSafeSpotsOpen ? 'auto' : 'none'}
+            style={[
+              styles.sideMenu,
+              {
+                opacity: safeSpotsSlideAnim.interpolate({
+                  inputRange: [0, 0.25, 1],
+                  outputRange: [0, 0.75, 1]
+                })
+              }
+            ]}
           >
-            {nearestFiveSpots.map((spot, idx) => {
-              const isSelected = displayTargetName === spot.name;
-              return (
-                <TouchableOpacity
-                  key={spot.spotKey || idx}
-                  style={[
-                    styles.sideMenuBtn,
-                    spot.verifyCount > 0 && { borderColor: '#15803d', backgroundColor: 'rgba(20, 83, 45, 0.72)' },
-                    isSelected && styles.sideMenuBtnActive
-                  ]}
-                  onPress={() => setSelectedSpotName(spot.name)}
-                >
-                  <Text selectable={false} numberOfLines={1} style={[styles.sideMenuText, isSelected && styles.sideMenuTextActive]}>
-                    #{idx + 1} {spot.name}
-                  </Text>
-                  <Text selectable={false} style={{ color: spot.verifyCount > 0 ? '#86efac' : '#94a3b8', fontSize: 9, marginTop: 2 }}>
-                    AI {aiSpotScores[spot.name]?.score ?? '--'}/100 • {Math.round(spot.dist)}m{isSelected ? (selectedSpotName ? ' • LOCKED' : ' • BEST') : ''}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
+            <Text selectable={false} style={styles.sideMenuHeader}>
+              NEAREST {nearestFiveSpots.length} SAFE SPOTS{eligibleEmergencySpots.length > 5 ? ` / ${eligibleEmergencySpots.length}` : ''}
+            </Text>
+            {selectedSpotName && (
+              <TouchableOpacity
+                style={[styles.sideMenuBtn, { borderColor: '#2ed573', paddingVertical: 7 }]}
+                onPress={() => setSelectedSpotName(null)}
+              >
+                <Text selectable={false} style={{ color: '#2ed573', fontSize: 10, fontWeight: 'bold', textAlign: 'center' }}>
+                  ↺ AUTO-NEAREST
+                </Text>
+              </TouchableOpacity>
+            )}
+            <ScrollView
+              style={styles.sideMenuScroll}
+              contentContainerStyle={styles.sideMenuScrollContent}
+              showsVerticalScrollIndicator={true}
+              nestedScrollEnabled={true}
+            >
+              {nearestFiveSpots.map((spot, idx) => {
+                const isSelected = displayTargetName === spot.name;
+                return (
+                  <TouchableOpacity
+                    key={spot.spotKey || idx}
+                    style={[
+                      styles.sideMenuBtn,
+                      spot.verifyCount > 0 && { borderColor: '#15803d', backgroundColor: 'rgba(20, 83, 45, 0.72)' },
+                      isSelected && styles.sideMenuBtnActive
+                    ]}
+                    onPress={() => setSelectedSpotName(spot.name)}
+                  >
+                    <Text selectable={false} numberOfLines={1} style={[styles.sideMenuText, isSelected && styles.sideMenuTextActive]}>
+                      #{idx + 1} {spot.name}
+                    </Text>
+                    <Text selectable={false} style={{ color: spot.verifyCount > 0 ? '#86efac' : '#94a3b8', fontSize: 9, marginTop: 2 }}>
+                      AI {aiSpotScores[spot.name]?.score ?? '--'}/100 • {Math.round(spot.dist)}m{isSelected ? (selectedSpotName ? ' • LOCKED' : ' • BEST') : ''}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </Animated.View>
+
+          <TouchableOpacity
+            style={[
+              styles.sideMenuToggleTab,
+              isSafeSpotsOpen && styles.sideMenuToggleTabOpen
+            ]}
+            onPress={toggleSafeSpotsDrawer}
+            activeOpacity={0.85}
+          >
+            <Text selectable={false} style={styles.sideMenuToggleArrow}>
+              {isSafeSpotsOpen ? '◀' : '▶'}
+            </Text>
+            {!isSafeSpotsOpen && (
+              <>
+                <Text selectable={false} style={styles.sideMenuToggleIcon}>🛡️</Text>
+                <Text selectable={false} style={styles.sideMenuToggleCount}>
+                  {nearestFiveSpots.length}
+                </Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </Animated.View>
       ) : !isFieldReplayOpen && !liveToast && activeFriendSosList.length === 0 && !trackedFriend ? (
         <View style={{ position: 'absolute', top: 55, left: 20, right: 20, zIndex: 10, alignItems: 'center' }}>
           <View style={{ backgroundColor: 'rgba(20, 22, 25, 0.85)', paddingVertical: 8, paddingHorizontal: 14, borderRadius: 20, borderWidth: 1, borderColor: isOffline ? '#ffa502' : '#2ed573' }}>
@@ -4900,18 +5054,63 @@ const styles = StyleSheet.create({
   },
   alertTitle: { fontSize: 18, fontWeight: 'bold', letterSpacing: 1.2, marginBottom: 4 },
   alertSubtitle: { color: theme.textActive, fontSize: 14, fontWeight: 'bold' },
-  sideMenu: {
+  sideMenuDrawerWrap: {
     position: 'absolute',
     top: 235,
-    left: 10,
-    width: 156,
-    zIndex: 30,
+    left: 0,
+    zIndex: 40,
+    flexDirection: 'row',
+    alignItems: 'center'
+  },
+  sideMenu: {
+    width: 166,
     gap: 6,
-    backgroundColor: 'rgba(17, 20, 25, 0.78)',
-    borderRadius: 10,
+    backgroundColor: 'rgba(17, 20, 25, 0.88)',
+    borderTopRightRadius: 10,
+    borderBottomRightRadius: 10,
     borderWidth: 1,
+    borderLeftWidth: 0,
     borderColor: '#334155',
-    padding: 7
+    padding: 7,
+    shadowColor: '#000',
+    shadowOffset: { width: 3, height: 4 },
+    shadowOpacity: 0.45,
+    shadowRadius: 8
+  },
+  sideMenuToggleTab: {
+    width: 30,
+    paddingVertical: 12,
+    paddingHorizontal: 4,
+    backgroundColor: 'rgba(17, 20, 25, 0.92)',
+    borderTopRightRadius: 10,
+    borderBottomRightRadius: 10,
+    borderWidth: 1.5,
+    borderLeftWidth: 0,
+    borderColor: '#2ed573',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    shadowColor: '#000',
+    shadowOffset: { width: 2, height: 3 },
+    shadowOpacity: 0.45,
+    shadowRadius: 6
+  },
+  sideMenuToggleTabOpen: {
+    borderColor: '#e2b714',
+    paddingVertical: 18
+  },
+  sideMenuToggleArrow: {
+    color: '#e2b714',
+    fontSize: 12,
+    fontWeight: 'bold'
+  },
+  sideMenuToggleIcon: {
+    fontSize: 11
+  },
+  sideMenuToggleCount: {
+    color: '#2ed573',
+    fontSize: 10,
+    fontWeight: 'bold'
   },
   sideMenuScroll: {
     maxHeight: 205
