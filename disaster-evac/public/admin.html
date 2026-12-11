@@ -183,6 +183,35 @@
       box-shadow: 0 2px 10px rgba(46,213,115,0.65); cursor: grab;
     }
     .safe-pin.flood { background: #38bdf8; box-shadow: 0 2px 10px rgba(56,189,248,0.65); }
+    .cors-cp-pin {
+      width: 20px; height: 20px; border-radius: 4px; transform: rotate(45deg);
+      background: #0ea5e9; border: 2px solid #e0f2fe;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 0 10px rgba(14,165,233,0.9);
+    }
+    .cors-cp-pin span { transform: rotate(-45deg); color: #082f49; font-size: 9px; font-weight: 900; }
+    .cors-box {
+      background: #141920; border: 1px solid #0284c7; border-radius: 8px;
+      padding: 8px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .cors-box-title {
+      font-size: 10.5px; font-weight: 800; color: #38bdf8;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .cors-summary { font-size: 10.5px; color: #cbd5e1; line-height: 1.35; }
+    .score-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+    .score-pill {
+      font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 4px;
+      background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
+    }
+    .score-pill.eq { color: #86efac; border-color: #15803d; background: rgba(21,128,61,0.18); }
+    .score-pill.fl { color: #7dd3fc; border-color: #0284c7; background: rgba(2,132,199,0.18); }
+    .score-pill.cors { color: #00d2d3; border-color: #00d2d3; background: rgba(0,210,211,0.14); }
+    .checkbox-row {
+      display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: #94a3b8;
+      cursor: pointer; user-select: none; margin-top: 2px;
+    }
+    .checkbox-row input { width: auto; accent-color: #00d2d3; }
     .sos-map-pin {
       width: 32px; height: 32px; border-radius: 50%; background: #ff4757; color: #fff;
       border: 2.5px solid #fff; font-size: 10px; font-weight: 900;
@@ -398,16 +427,38 @@
           <span class="helper-link" id="copyOverpassBtn">📋 Copy ready-made Overpass Turbo query (for any campus)</span>
         </div>
 
-        <!-- 2. Add / Find Safe Spots -->
+        <!-- 2. CORS Anchoring & Geospatial AI Engine -->
         <div class="card">
-          <h2>2. Add &amp; Find Safe Spots</h2>
+          <h2>2. CORS Datum &amp; Geospatial AI Finder</h2>
+
+          <div class="cors-box">
+            <div class="cors-box-title">
+              <span>📡 SoI CORS Control Points (<span id="corsCount">0</span>)</span>
+              <button id="clearCorsBtn" class="btn-red btn-xs" style="display:none;">Clear</button>
+            </div>
+            <div id="corsSummary" class="cors-summary">
+              Anchor this campus to Survey of India CORS GCPs for EGM2008 elevation calibration &amp; ±1.82m clearance validation.
+            </div>
+            <div class="row">
+              <button id="loadSvuGcpBtn" class="btn-dark btn-xs" title="Load verified SVU SoI IVRS control points">📡 SVU IVRS</button>
+              <button id="importCorsBtn" class="btn-dark btn-xs" title="Import CORS CSV, RTKLIB file, or GeoJSON">📄 CSV/JSON</button>
+              <button id="addCorsModeBtn" class="btn-dark btn-xs" title="Click map to place a measured CORS GCP">📍 + GCP</button>
+            </div>
+            <input id="corsFileInput" type="file" accept=".csv,.json,.geojson,.pos,.txt" style="display:none;" />
+          </div>
+
           <div style="font-size:11px; color:#94a3b8; line-height:1.4;">
-            Load an existing map above and click <b>+ Click Map</b> to add new spots without losing published ones. Drag any green pin on the map to adjust its position.
+            Primary engine runs local <b>CORS + DEM/EGM2008 + Building Clearance + Road-Exit AI</b> (works offline, independent of Google API).
           </div>
           <div class="row">
-            <button id="analyzeBtn" class="btn-cyan" disabled>🤖 Run AI Finder</button>
+            <button id="analyzeBtn" class="btn-cyan" disabled>🤖 CORS + Spatial AI</button>
             <button id="addSpotModeBtn" class="btn-dark" disabled>📍 + Click Map</button>
           </div>
+          <button id="validateExistingBtn" class="btn-gold btn-xs" disabled>📡 Validate &amp; Score Current Spots with CORS + DEM</button>
+          <label class="checkbox-row">
+            <input type="checkbox" id="useGeminiEnhance" />
+            <span>Optional: also polish labels with Gemini API (/api/ai-spots)</span>
+          </label>
           <div id="statusBox" class="status">Select an existing map to edit, or upload a GeoJSON file.</div>
         </div>
 
@@ -642,16 +693,33 @@
     let map = null;
     let roadLayer = null;
     let spotMarkersLayer = null;
+    let corsMarkersLayer = null;
     let sosMarkersLayer = null;
     const sosMarkerById = new Map();
 
+    const VERIFIED_CORS_SD_M = 0.704;
+    const VERIFIED_CORS_BUFFER_M = 1.82;
+    const VERIFIED_RAW_BUFFER_M = 6.35;
+    const DEFAULT_SVU_GCPS = [
+      { id: "CP-1", label: "SVU CORS Control CP-1 (Walk Start)", coords: [13.6286, 79.4071], orthoHeightM: 156.4, sdM: 0.704 },
+      { id: "CP-2", label: "SVU CORS Control CP-2 (Mid-Corridor)", coords: [13.6290, 79.4076], orthoHeightM: 156.4, sdM: 0.704 },
+      { id: "CP-3", label: "SVU CORS Control CP-3 (Walk End)", coords: [13.6283, 79.4066], orthoHeightM: 156.4, sdM: 0.704 }
+    ];
+
     let optimizedGeoJson = null;
     let roadNodes = [];
+    let roadGraphAdj = new Map();
+    let buildingVertices = [];
+    let waterPoints = [];
+    let campusBounds = null;
     let spatialCandidates = [];
     let safeSpots = [];
+    let corsControlPoints = [];
+    let campusBaselineOrthoH = 156.4;
     let mapCenter = [13.6288, 79.4071];
-    let lastAiEngine = "Spatial AI";
+    let lastAiEngine = "CORS + Geospatial AI";
     let addSpotMode = false;
+    let addCorsMode = false;
     let editingCampusId = null;
     let publishedCampuses = [];
 
@@ -669,6 +737,15 @@
     const campusCityInput = document.getElementById("campusCity");
     const analyzeBtn = document.getElementById("analyzeBtn");
     const addSpotModeBtn = document.getElementById("addSpotModeBtn");
+    const validateExistingBtn = document.getElementById("validateExistingBtn");
+    const useGeminiEnhance = document.getElementById("useGeminiEnhance");
+    const loadSvuGcpBtn = document.getElementById("loadSvuGcpBtn");
+    const importCorsBtn = document.getElementById("importCorsBtn");
+    const addCorsModeBtn = document.getElementById("addCorsModeBtn");
+    const clearCorsBtn = document.getElementById("clearCorsBtn");
+    const corsFileInput = document.getElementById("corsFileInput");
+    const corsCountEl = document.getElementById("corsCount");
+    const corsSummaryEl = document.getElementById("corsSummary");
     const publishBtn = document.getElementById("publishBtn");
     const statusBox = document.getElementById("statusBox");
     const spotListEl = document.getElementById("spotList");
@@ -1034,13 +1111,24 @@
       editingCampusId = null;
       optimizedGeoJson = null;
       roadNodes = [];
+      roadGraphAdj = new Map();
+      buildingVertices = [];
+      waterPoints = [];
+      campusBounds = null;
       spatialCandidates = [];
       safeSpots = [];
+      corsControlPoints = [];
+      campusBaselineOrthoH = 156.4;
       addSpotMode = false;
+      addCorsMode = false;
       addSpotModeBtn.textContent = "📍 + Click Map";
       addSpotModeBtn.className = "btn-dark";
       addSpotModeBtn.disabled = true;
+      addCorsModeBtn.textContent = "📍 + GCP";
+      addCorsModeBtn.className = "btn-dark btn-xs";
       analyzeBtn.disabled = true;
+      validateExistingBtn.disabled = true;
+      renderCorsControlPoints();
       fileInput.value = "";
       campusNameInput.value = "";
       existingCampusSelect.value = "";
@@ -1077,12 +1165,329 @@
     function nearestRoadDistance(lat, lng) {
       if (roadNodes.length === 0) return 0;
       let best = Infinity;
-      const step = Math.max(1, Math.floor(roadNodes.length / 400));
+      const step = Math.max(1, Math.floor(roadNodes.length / 500));
       for (let i = 0; i < roadNodes.length; i += step) {
         const d = distM(lat, lng, roadNodes[i][0], roadNodes[i][1]);
         if (d < best) best = d;
       }
       return Math.round(best);
+    }
+
+    function computeBuildingClearanceM(lat, lng, excludePolyCentroid = null) {
+      if (buildingVertices.length === 0) return null;
+      let minD = Infinity;
+      for (let i = 0; i < buildingVertices.length; i++) {
+        const bv = buildingVertices[i];
+        if (excludePolyCentroid && distM(bv[0], bv[1], excludePolyCentroid[0], excludePolyCentroid[1]) < 4) {
+          continue;
+        }
+        const d = distM(lat, lng, bv[0], bv[1]);
+        if (d < minD) minD = d;
+      }
+      return Number.isFinite(minD) ? Math.round(minD) : null;
+    }
+
+    function computeWaterDistM(lat, lng) {
+      if (waterPoints.length === 0) return 999;
+      let minD = Infinity;
+      for (let i = 0; i < waterPoints.length; i++) {
+        const d = distM(lat, lng, waterPoints[i][0], waterPoints[i][1]);
+        if (d < minD) minD = d;
+      }
+      return Number.isFinite(minD) ? Math.round(minD) : 999;
+    }
+
+    function computeGraphExitRedundancy(lat, lng) {
+      if (roadGraphAdj.size === 0) return 1;
+      let bestKey = null;
+      let bestDist = Infinity;
+      let nearbyHighDegree = 0;
+      const distinctNeighbors = new Set();
+      roadGraphAdj.forEach((neighbors, key) => {
+        const parts = key.split(",");
+        const nLat = Number(parts[0]);
+        const nLng = Number(parts[1]);
+        const d = distM(lat, lng, nLat, nLng);
+        if (d < bestDist) {
+          bestDist = d;
+          bestKey = key;
+        }
+        if (d <= 55) {
+          if (neighbors.size >= 3) nearbyHighDegree++;
+          neighbors.forEach(nb => distinctNeighbors.add(nb));
+        }
+      });
+      const baseDeg = bestKey && roadGraphAdj.has(bestKey) ? roadGraphAdj.get(bestKey).size : 1;
+      const branchScore = Math.max(baseDeg, Math.min(6, Math.round(distinctNeighbors.size / 2) + (nearbyHighDegree > 0 ? 1 : 0)));
+      return Math.max(1, Math.min(6, branchScore));
+    }
+
+    function renderCorsControlPoints() {
+      if (corsMarkersLayer) {
+        corsMarkersLayer.clearLayers();
+        corsControlPoints.forEach((cp, idx) => {
+          if (!cp || !Array.isArray(cp.coords)) return;
+          const icon = L.divIcon({
+            className: "",
+            html: '<div class="cors-cp-pin"><span>C</span></div>',
+            iconSize: [20, 20],
+            iconAnchor: [10, 10]
+          });
+          L.marker(cp.coords, { icon })
+            .bindPopup(
+              '<div style="font-size:11.5px;line-height:1.4;">' +
+                '<b style="color:#38bdf8;">📡 ' + escHtml(cp.label || cp.id || ("CP-" + (idx + 1))) + "</b><br/>" +
+                "WGS84: <code>" + Number(cp.coords[0]).toFixed(6) + ", " + Number(cp.coords[1]).toFixed(6) + "</code><br/>" +
+                "EGM2008 H: <b>" + (Number.isFinite(Number(cp.orthoHeightM)) ? Number(cp.orthoHeightM).toFixed(1) + "m AMSL" : "Auto DEM") + "</b><br/>" +
+                "SoI CORS SD: ±" + Number(cp.sdM || VERIFIED_CORS_SD_M).toFixed(2) + "m" +
+              "</div>"
+            )
+            .addTo(corsMarkersLayer);
+        });
+      }
+
+      if (corsCountEl) corsCountEl.textContent = corsControlPoints.length;
+      if (clearCorsBtn) clearCorsBtn.style.display = corsControlPoints.length > 0 ? "inline-block" : "none";
+      if (corsSummaryEl) {
+        if (corsControlPoints.length > 0) {
+          const validHeights = corsControlPoints.map(c => Number(c.orthoHeightM)).filter(Number.isFinite);
+          const avgH = validHeights.length
+            ? (validHeights.reduce((a, b) => a + b, 0) / validHeights.length).toFixed(1)
+            : Number(campusBaselineOrthoH).toFixed(1);
+          corsSummaryEl.innerHTML =
+            '<span style="color:#86efac;font-weight:700;">✅ ' + corsControlPoints.length + ' CORS Control Point(s) active</span> • Baseline H: <b>' +
+            avgH + 'm AMSL</b> • Effective clearance buffer tightened from ±' + VERIFIED_RAW_BUFFER_M + 'm → <b>±' + VERIFIED_CORS_BUFFER_M + 'm</b>.';
+        } else {
+          corsSummaryEl.textContent =
+            "No CORS GCPs anchored yet. Load SVU IVRS, import a CORS CSV/JSON, or click '+ GCP' to anchor EGM2008 vertical datum & horizontal confidence.";
+        }
+      }
+    }
+
+    function parseCorsFileContent(text, filename) {
+      const trimmed = String(text || "").trim();
+      const points = [];
+      if (!trimmed) return points;
+
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && parsed.type === "FeatureCollection" && Array.isArray(parsed.features)) {
+          parsed.features.forEach((f, i) => {
+            if (f?.geometry?.type === "Point" && Array.isArray(f.geometry.coordinates)) {
+              const p = f.properties || {};
+              const isCp = /cp|cors|control|gcp|ivrs/i.test(String(p.role || p.type || p.id || p.name || ""));
+              if (isCp || parsed.features.length <= 12) {
+                const h = Number(p.orthoHeightM ?? p.ortho_h_m ?? p.elevation_m ?? p.height);
+                points.push({
+                  id: p.id || ("CP-" + (points.length + 1)),
+                  label: p.label || p.name || ("CORS GCP " + (points.length + 1)),
+                  coords: [Number(f.geometry.coordinates[1].toFixed(6)), Number(f.geometry.coordinates[0].toFixed(6))],
+                  orthoHeightM: Number.isFinite(h) ? Number(h.toFixed(1)) : campusBaselineOrthoH,
+                  sdM: Number(p.sdM || VERIFIED_CORS_SD_M)
+                });
+              }
+            }
+          });
+        } else if (Array.isArray(parsed.cors_track) && parsed.cors_track.length >= 3) {
+          const t = parsed.cors_track;
+          const idxs = [0, Math.floor(t.length / 2), t.length - 1];
+          idxs.forEach((idx, k) => {
+            points.push({
+              id: "CP-" + (k + 1),
+              label: "CORS Control CP-" + (k + 1) + " (Walk Epoch " + (idx + 1) + ")",
+              coords: [Number(t[idx][0].toFixed(6)), Number(t[idx][1].toFixed(6))],
+              orthoHeightM: Number(parsed.baseline_ortho_h_m || campusBaselineOrthoH),
+              sdM: Number(parsed.mean_horiz_sd_cors_rts_m || VERIFIED_CORS_SD_M)
+            });
+          });
+        } else if (Array.isArray(parsed)) {
+          parsed.forEach((item, i) => {
+            const lat = Number(item.lat ?? item.latitude ?? item.coords?.[0]);
+            const lng = Number(item.lng ?? item.lon ?? item.longitude ?? item.coords?.[1]);
+            const h = Number(item.orthoHeightM ?? item.ortho_h_m ?? item.H ?? item.elevation);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+              points.push({
+                id: item.id || ("CP-" + (points.length + 1)),
+                label: item.label || item.name || ("CORS GCP " + (points.length + 1)),
+                coords: [Number(lat.toFixed(6)), Number(lng.toFixed(6))],
+                orthoHeightM: Number.isFinite(h) ? Number(h.toFixed(1)) : campusBaselineOrthoH,
+                sdM: Number(item.sdM || VERIFIED_CORS_SD_M)
+              });
+            }
+          });
+        }
+        return points.slice(0, 10);
+      }
+
+      // Parse CSV (supports svu_cors_validation.csv or generic lat,lng,orthoHeightM CSV)
+      const rows = trimmed.split(/\r?\n/).filter(r => r.trim() && !r.trim().startsWith("%") && !r.trim().startsWith("#"));
+      if (rows.length < 2) return points;
+      const headers = rows[0].split(",").map(h => h.trim().toLowerCase());
+      const latIdx = headers.findIndex(h => h.includes("cors_lat") || h === "lat" || h === "latitude");
+      const lngIdx = headers.findIndex(h => h.includes("cors_lon") || h.includes("cors_lng") || h === "lng" || h === "lon" || h === "longitude");
+      const hIdx = headers.findIndex(h => h.includes("ortho") || h === "h" || h.includes("elev") || h.includes("amsl"));
+      const sdIdx = headers.findIndex(h => h.includes("cors_sd") || h === "sd");
+
+      if (latIdx === -1 || lngIdx === -1) return points;
+
+      const parsedRows = [];
+      for (let i = 1; i < rows.length; i++) {
+        const cols = rows[i].split(",").map(c => c.trim());
+        const lat = Number(cols[latIdx]);
+        const lng = Number(cols[lngIdx]);
+        const h = hIdx >= 0 ? Number(cols[hIdx]) : NaN;
+        const sd = sdIdx >= 0 ? Number(cols[sdIdx]) : VERIFIED_CORS_SD_M;
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          parsedRows.push({
+            lat: Number(lat.toFixed(6)),
+            lng: Number(lng.toFixed(6)),
+            h: Number.isFinite(h) ? Number(h.toFixed(1)) : campusBaselineOrthoH,
+            sd: Number.isFinite(sd) ? sd : VERIFIED_CORS_SD_M
+          });
+        }
+      }
+
+      if (parsedRows.length <= 6) {
+        parsedRows.forEach((r, idx) => {
+          points.push({
+            id: "CP-" + (idx + 1),
+            label: "CORS GCP " + (idx + 1) + " (" + filename + ")",
+            coords: [r.lat, r.lng],
+            orthoHeightM: r.h,
+            sdM: r.sd
+          });
+        });
+      } else {
+        // Select 3 evenly spaced ground control points from a dense walk CSV
+        const picks = [0, Math.floor(parsedRows.length / 2), parsedRows.length - 1];
+        picks.forEach((rowIdx, k) => {
+          const r = parsedRows[rowIdx];
+          points.push({
+            id: "CP-" + (k + 1),
+            label: "CORS Control CP-" + (k + 1) + " (Epoch " + (rowIdx + 1) + ")",
+            coords: [r.lat, r.lng],
+            orthoHeightM: r.h,
+            sdM: r.sd
+          });
+        });
+      }
+      return points;
+    }
+
+    async function fetchDemElevations(coordsList) {
+      if (!Array.isArray(coordsList) || coordsList.length === 0) return null;
+      const lats = coordsList.map(c => Number(c[0]).toFixed(5)).join(",");
+      const lngs = coordsList.map(c => Number(c[1]).toFixed(5)).join(",");
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4800);
+      try {
+        const resp = await fetch(
+          "https://api.open-meteo.com/v1/elevation?latitude=" + lats + "&longitude=" + lngs,
+          { signal: controller.signal }
+        );
+        clearTimeout(timeoutId);
+        if (!resp.ok) return null;
+        const json = await resp.json();
+        if (Array.isArray(json.elevation) && json.elevation.length === coordsList.length) {
+          return json.elevation.map(v => Number(v));
+        }
+        return null;
+      } catch (e) {
+        clearTimeout(timeoutId);
+        return null;
+      }
+    }
+
+    function evaluateCandidateGeodeticAI(cand, groundElevM, baselineH) {
+      const hasCorsGcps = corsControlPoints.length > 0;
+      const activeBufferM = hasCorsGcps ? VERIFIED_CORS_BUFFER_M : VERIFIED_RAW_BUFFER_M;
+
+      let nearestCpDistM = Infinity;
+      let nearestCpId = null;
+      corsControlPoints.forEach((cp, idx) => {
+        if (!cp || !Array.isArray(cp.coords)) return;
+        const d = distM(cand.coords[0], cand.coords[1], cp.coords[0], cp.coords[1]);
+        if (d < nearestCpDistM) {
+          nearestCpDistM = Math.round(d);
+          nearestCpId = cp.id || ("CP-" + (idx + 1));
+        }
+      });
+
+      const corsAnchored = hasCorsGcps && nearestCpDistM <= 1500;
+      const isElevated = Boolean(cand.category === "elevated_building" || cand.isElevatedRefuge || (cand.levels || 0) >= 2);
+      const roofBoostM = isElevated ? Math.max(6.4, (Number(cand.levels) || 3) * 3.2) : 0;
+      const spotOrthoH = Number((groundElevM + roofBoostM).toFixed(1));
+      const deltaH = Number((spotOrthoH - baselineH).toFixed(1));
+
+      const rawArea = Number(cand.areaM2 || cand.openAreaSqM) || (isElevated ? 900 : 1200);
+      const eqRadiusM = Math.sqrt(Math.max(100, rawArea) / Math.PI);
+      const effectiveAreaSqM = Math.round(Math.PI * Math.pow(Math.max(3, eqRadiusM - activeBufferM * 0.5), 2));
+      const capacityStudents = Math.max(15, Math.round(effectiveAreaSqM / 2));
+
+      const rawBldgClearance = Number.isFinite(Number(cand.buildingClearanceM))
+        ? Number(cand.buildingClearanceM)
+        : (isElevated ? 4 : 18);
+      const effBldgClearance = Math.max(0, Math.round(rawBldgClearance - activeBufferM));
+
+      const waterDistM = Number.isFinite(Number(cand.waterDistM)) ? Number(cand.waterDistM) : 999;
+      const exitCount = Math.max(1, Number(cand.exitCount) || computeGraphExitRedundancy(cand.coords[0], cand.coords[1]));
+      const roadDistM = Number.isFinite(Number(cand.roadDistM)) ? Number(cand.roadDistM) : nearestRoadDistance(cand.coords[0], cand.coords[1]);
+
+      // 1. Earthquake & Fire AI Suitability Score (0 - 100)
+      const areaPts = isElevated ? Math.min(10, Math.round((effectiveAreaSqM / 4000) * 10)) : Math.min(30, Math.round((effectiveAreaSqM / 4000) * 30));
+      const bldgPts = Math.min(25, Math.round((effBldgClearance / 30) * 25));
+      const roadAccessPts = Math.max(0, Math.round(10 - Math.min(10, roadDistM / 22)));
+      const exitPts = Math.min(10, exitCount * 3);
+      const corsEqPts = corsAnchored ? (nearestCpDistM <= 450 ? 15 : 11) : 6;
+      const tagPts = /assembly_point|pitch|stadium|park|ground|lawn|playground|open/i.test(String(cand.tags || cand.name || "")) ? 10 : (isElevated ? 2 : 6);
+      const eqAiScore = Math.max(1, Math.min(100, areaPts + bldgPts + roadAccessPts + exitPts + corsEqPts + tagPts));
+
+      // 2. Flood & Tsunami AI Suitability Score (0 - 100)
+      const elevGainPts = deltaH <= 0 ? 4 : Math.min(40, Math.round((deltaH / 10) * 40));
+      const refugePts = isElevated ? 20 : (deltaH >= 3 ? 12 : 4);
+      const waterPts = waterDistM >= 120 ? 15 : Math.max(2, Math.round((waterDistM / 120) * 15));
+      const floodExitPts = Math.min(15, exitCount * 3 + Math.max(0, Math.round(6 - roadDistM / 35)));
+      const corsFlPts = corsAnchored ? 10 : 5;
+      const floodAiScore = Math.max(1, Math.min(100, elevGainPts + refugePts + waterPts + floodExitPts + corsFlPts));
+
+      const idealFor = [];
+      if (eqAiScore >= 58 || (!isElevated && eqAiScore >= floodAiScore)) {
+        idealFor.push("earthquake", "fire");
+      }
+      if (floodAiScore >= 60 || (isElevated && deltaH >= 4)) {
+        idealFor.push("flood", "tsunami");
+      }
+      if (idealFor.length === 0) {
+        idealFor.push(isElevated ? "flood" : "earthquake", isElevated ? "tsunami" : "fire");
+      }
+      idealFor.push("none");
+
+      const corsNote = corsAnchored
+        ? ("CORS-anchored (" + nearestCpId + ", " + nearestCpDistM + "m, ±" + VERIFIED_CORS_BUFFER_M + "m buf)")
+        : ("CORS-calibrated buffer (±" + VERIFIED_RAW_BUFFER_M + "m raw GNSS)");
+      const reason = isElevated
+        ? (corsNote + " • EGM2008 H:" + spotOrthoH + "m (" + (deltaH >= 0 ? "+" : "") + deltaH + "m) • ~" + capacityStudents + " cap • " + exitCount + " exits.")
+        : (corsNote + " • " + effectiveAreaSqM + " m² (~" + capacityStudents + " students) • " + effBldgClearance + "m collapse gap • EGM2008 H:" + spotOrthoH + "m • " + exitCount + " exits.");
+
+      return {
+        name: String(cand.name || "Safe Zone").slice(0, 44),
+        coords: [Number(cand.coords[0].toFixed(6)), Number(cand.coords[1].toFixed(6))],
+        idealFor: Array.from(new Set(idealFor)),
+        orthoHeightM: spotOrthoH,
+        deltaH: deltaH,
+        openAreaSqM: effectiveAreaSqM,
+        capacityStudents: capacityStudents,
+        buildingClearanceM: rawBldgClearance,
+        waterDistM: waterDistM,
+        exitCount: exitCount,
+        isElevatedRefuge: isElevated,
+        corsAnchored: corsAnchored,
+        corsAnchorId: nearestCpId,
+        corsNearestDistM: Number.isFinite(nearestCpDistM) ? nearestCpDistM : null,
+        eqAiScore: eqAiScore,
+        floodAiScore: floodAiScore,
+        aiReason: reason
+      };
     }
 
     function processGeoJson(raw, silent = false) {
@@ -1092,11 +1497,21 @@
 
       const compactRoadFeatures = [];
       const nodeDegree = new Map();
+      const adj = new Map();
+      const bldgVerts = [];
+      const waterPts = [];
       const candidates = [];
       let minLat = 90;
       let maxLat = -90;
       let minLng = 180;
       let maxLng = -180;
+
+      const addAdj = (k1, k2) => {
+        if (!adj.has(k1)) adj.set(k1, new Set());
+        if (!adj.has(k2)) adj.set(k2, new Set());
+        adj.get(k1).add(k2);
+        adj.get(k2).add(k1);
+      };
 
       const pushLine = (coords) => {
         if (!Array.isArray(coords) || coords.length < 2) return;
@@ -1106,27 +1521,55 @@
           properties: {},
           geometry: { type: "LineString", coordinates: clean }
         });
-        clean.forEach(c => {
-          const lng = c[0];
-          const lat = c[1];
+        for (let i = 0; i < clean.length; i++) {
+          const lng = clean[i][0];
+          const lat = clean[i][1];
           if (lat < minLat) minLat = lat;
           if (lat > maxLat) maxLat = lat;
           if (lng < minLng) minLng = lng;
           if (lng > maxLng) maxLng = lng;
           const key = lat + "," + lng;
           nodeDegree.set(key, (nodeDegree.get(key) || 0) + 1);
-        });
+          if (i > 0) {
+            const prevKey = clean[i - 1][1] + "," + clean[i - 1][0];
+            addAdj(prevKey, key);
+          }
+        }
       };
 
+      // Pass 1: Extract Roads, Building Footprints (collapse obstacle layer), and Waterways (flood-risk layer)
       raw.features.forEach(f => {
         if (!f || !f.geometry) return;
         const g = f.geometry;
         const p = f.properties || {};
-        const isExplicitNonRoad = (p.waterway || p.building || p.natural || p.barrier) && !p.highway;
+        const isWater = Boolean(p.waterway || p.natural === "water" || p.landuse === "reservoir" || p.landuse === "basin");
+        const isBuilding = Boolean(p.building && p.building !== "no");
+        const isExplicitNonRoad = (isWater || isBuilding || p.natural || p.barrier) && !p.highway;
+
         if (g.type === "LineString" && !isExplicitNonRoad) {
           pushLine(g.coordinates);
         } else if (g.type === "MultiLineString" && !isExplicitNonRoad) {
           g.coordinates.forEach(pushLine);
+        }
+
+        if (isBuilding) {
+          const ring = g.type === "Polygon" ? g.coordinates?.[0] : (g.type === "MultiPolygon" ? g.coordinates?.[0]?.[0] : null);
+          if (Array.isArray(ring) && ring.length >= 3) {
+            const step = Math.max(1, Math.floor(ring.length / 8));
+            for (let i = 0; i < ring.length; i += step) {
+              bldgVerts.push([ring[i][1], ring[i][0]]);
+            }
+          }
+        }
+
+        if (isWater) {
+          const pts = g.type === "LineString" ? g.coordinates : (g.type === "Polygon" ? g.coordinates?.[0] : null);
+          if (Array.isArray(pts)) {
+            const step = Math.max(1, Math.floor(pts.length / 10));
+            for (let i = 0; i < pts.length; i += step) {
+              waterPts.push([pts[i][1], pts[i][0]]);
+            }
+          }
         }
       });
 
@@ -1135,8 +1578,13 @@
       }
 
       roadNodes = Array.from(nodeDegree.keys()).map(k => k.split(",").map(Number));
+      roadGraphAdj = adj;
+      buildingVertices = bldgVerts.slice(0, 2400);
+      waterPoints = waterPts.slice(0, 800);
+      campusBounds = { minLat, maxLat, minLng, maxLng };
       mapCenter = [Number(((minLat + maxLat) / 2).toFixed(6)), Number(((minLng + maxLng) / 2).toFixed(6))];
 
+      // Pass 2: Extract Open Grounds & Elevated Sturdy Buildings with Real Geometry Metrics
       raw.features.forEach((f, idx) => {
         if (!f || !f.geometry) return;
         const p = f.properties || {};
@@ -1161,63 +1609,78 @@
 
         const isOpenGround =
           emergency === "assembly_point" ||
-          ["pitch", "park", "stadium", "track", "playground", "common", "garden"].includes(leisure) ||
+          ["pitch", "park", "stadium", "track", "playground", "common", "garden", "sports_centre"].includes(leisure) ||
           ["grass", "recreation_ground", "meadow", "village_green"].includes(landuse) ||
           amenity === "parking" ||
-          /ground|lawn|stadium|field|park|quad|assembly|open/i.test(name);
+          /ground|lawn|stadium|field|park|quad|assembly|open|court|maiden|maidan/i.test(name);
 
         const isHighShelter =
           levels >= 2 ||
           ["university", "college", "school", "academic", "public", "civic", "hospital"].includes(building) ||
-          /main block|academic|auditorium|library|admin|hostel|block/i.test(name);
+          /main block|academic|auditorium|library|admin|hostel|block|school|building/i.test(name);
 
         if (!isOpenGround && !isHighShelter) return;
 
         const roadDist = nearestRoadDistance(info.coords[0], info.coords[1]);
         if (roadDist > 260) return;
 
-        let score = 0;
-        if (emergency === "assembly_point") score += 60;
-        if (isOpenGround) score += 30 + Math.min(35, info.areaM2 / 120);
-        if (isHighShelter) score += 22 + Math.min(20, levels * 5);
-        if (name) score += 14;
-        score -= roadDist * 0.12;
+        const bldgGap = computeBuildingClearanceM(info.coords[0], info.coords[1], isHighShelter ? info.coords : null);
+        const waterGap = computeWaterDistM(info.coords[0], info.coords[1]);
+        const exitCount = computeGraphExitRedundancy(info.coords[0], info.coords[1]);
+
+        let preScore = 0;
+        if (emergency === "assembly_point") preScore += 60;
+        if (isOpenGround) preScore += 30 + Math.min(35, info.areaM2 / 120) + Math.min(20, (bldgGap ?? 18) * 0.7);
+        if (isHighShelter) preScore += 22 + Math.min(25, Math.max(levels, 2) * 6);
+        if (name) preScore += 14;
+        preScore += exitCount * 4 - roadDist * 0.12;
 
         candidates.push({
           id: "C" + idx,
-          name: name || (isOpenGround ? ("Open Ground (" + info.areaM2 + "m²)") : "Sturdy Block"),
+          name: name || (isOpenGround ? ("Open Ground (" + (info.areaM2 || 900) + "m²)") : ("Elevated Block" + (levels ? (" (" + levels + "F)") : ""))),
           category: isOpenGround ? "open_ground" : "elevated_building",
           coords: info.coords,
-          areaM2: info.areaM2,
-          levels: levels,
+          areaM2: info.areaM2 || (isOpenGround ? 1400 : 850),
+          levels: levels || (isHighShelter ? 3 : 0),
           roadDistM: roadDist,
+          buildingClearanceM: bldgGap != null ? bldgGap : (isOpenGround ? 22 : 4),
+          waterDistM: waterGap,
+          exitCount: exitCount,
           tags: [emergency, leisure, landuse, amenity, building].filter(Boolean).join(", "),
-          score: Number(score.toFixed(1))
+          score: Number(preScore.toFixed(1))
         });
       });
 
-      if (candidates.length === 0) {
+      // Pass 3: Void Scanner — if OSM has few tagged grounds, scan road-connected open spaces clear of buildings
+      const openCandCount = candidates.filter(c => c.category === "open_ground").length;
+      if (openCandCount < 3 && roadNodes.length > 0) {
         const hubs = Array.from(nodeDegree.entries())
           .sort((a, b) => b[1] - a[1])
           .map(([k, deg]) => ({ coords: k.split(",").map(Number), deg }));
         const picked = [];
         for (const h of hubs) {
-          if (picked.every(p => distM(p.coords[0], p.coords[1], h.coords[0], h.coords[1]) > 140)) {
-            picked.push(h);
+          const gap = computeBuildingClearanceM(h.coords[0], h.coords[1]);
+          if (gap !== null && gap < 10) continue;
+          if (picked.every(p => distM(p.coords[0], p.coords[1], h.coords[0], h.coords[1]) > 110)) {
+            picked.push({ ...h, gap: gap ?? 18 });
           }
           if (picked.length >= 6) break;
         }
         picked.forEach((h, i) => {
+          const exitCount = computeGraphExitRedundancy(h.coords[0], h.coords[1]);
           candidates.push({
             id: "H" + i,
-            name: "Campus Assembly Junction " + (i + 1),
-            category: i === picked.length - 1 ? "elevated_building" : "open_ground",
+            name: "Open Assembly Clearing " + (i + 1),
+            category: "open_ground",
             coords: h.coords,
-            areaM2: 0,
+            areaM2: Math.round(Math.PI * Math.pow(Math.min(35, Math.max(12, h.gap)), 2)),
             levels: 0,
             roadDistM: 0,
-            tags: "road_junction (degree " + h.deg + ")",
-            score: 40 + h.deg * 5
+            buildingClearanceM: h.gap,
+            waterDistM: computeWaterDistM(h.coords[0], h.coords[1]),
+            exitCount: exitCount,
+            tags: "open_void (exits " + exitCount + ", bldg gap " + h.gap + "m)",
+            score: 38 + exitCount * 6 + h.gap * 0.8
           });
         });
       }
@@ -1225,10 +1688,10 @@
       candidates.sort((a, b) => b.score - a.score);
       const uniqueCands = [];
       for (const c of candidates) {
-        if (uniqueCands.every(u => distM(u.coords[0], u.coords[1], c.coords[0], c.coords[1]) > 65)) {
+        if (uniqueCands.every(u => distM(u.coords[0], u.coords[1], c.coords[0], c.coords[1]) > 55)) {
           uniqueCands.push(c);
         }
-        if (uniqueCands.length >= 20) break;
+        if (uniqueCands.length >= 24) break;
       }
 
       optimizedGeoJson = { type: "FeatureCollection", features: compactRoadFeatures };
@@ -1245,8 +1708,13 @@
 
       analyzeBtn.disabled = false;
       addSpotModeBtn.disabled = false;
+      validateExistingBtn.disabled = safeSpots.length === 0;
       if (!silent) {
-        setStatus("Loaded " + compactRoadFeatures.length + " road segments (" + sizeKB + " KB) and " + spatialCandidates.length + " spatial candidates.", "ok");
+        setStatus(
+          "Loaded " + compactRoadFeatures.length + " roads, " + buildingVertices.length + " building points, and " +
+          spatialCandidates.length + " spatial candidates. Anchor CORS GCPs and click 'CORS + Spatial AI'.",
+          "ok"
+        );
       }
     }
 
@@ -1272,8 +1740,10 @@
         editingCampusId = payload.id || campusId;
         campusNameInput.value = payload.name || campusId;
         campusCityInput.value = payload.city || "Tirupati";
-        lastAiEngine = payload.aiEngine || "Admin Verified";
+        lastAiEngine = payload.aiEngine || "CORS + Geospatial AI";
         existingCampusSelect.value = editingCampusId;
+        corsControlPoints = Array.isArray(payload.corsControlPoints) ? payload.corsControlPoints : [];
+        campusBaselineOrthoH = Number.isFinite(Number(payload.baselineOrthoH)) ? Number(payload.baselineOrthoH) : 156.4;
 
         processGeoJson(parsedGeo, true);
 
@@ -1283,6 +1753,7 @@
 
         safeSpots = Array.isArray(payload.safeSpots)
           ? payload.safeSpots.map(s => ({
+              ...s,
               name: String(s.name || "Safe Zone"),
               coords: [Number(s.coords[0]), Number(s.coords[1])],
               idealFor: Array.isArray(s.idealFor) && s.idealFor.length ? [...s.idealFor] : ["earthquake", "fire", "none"],
@@ -1290,9 +1761,10 @@
             }))
           : [];
 
+        renderCorsControlPoints();
         renderSafeSpots();
         updateEditModeUI();
-        setStatus('✅ Loaded "' + campusNameInput.value + '" with ' + safeSpots.length + ' published safe spots. Click "+ Click Map" to add more, drag pins to move, then click Save Updates!', "ok");
+        setStatus('✅ Loaded "' + campusNameInput.value + '" (' + safeSpots.length + ' spots, ' + corsControlPoints.length + ' CORS GCPs). Click "Validate & Score Current Spots" to refresh CORS + EGM2008 scores!', "ok");
         mapBanner.textContent = "✏️ Editing " + campusNameInput.value + " (" + safeSpots.length + " safe spots) • Drag any green pin to reposition";
       } catch (err) {
         setStatus("Failed to load campus: " + err.message, "err");
@@ -1316,104 +1788,191 @@
       return { merged, added };
     }
 
-    function runSpatialFallback() {
-      const openSpots = spatialCandidates.filter(c => c.category === "open_ground").slice(0, 3);
-      const highSpots = spatialCandidates.filter(c => c.category === "elevated_building").slice(0, 2);
-      const selected = [];
-
-      openSpots.forEach((c, idx) => {
-        selected.push({
-          name: c.name || ("Open Safe Zone " + (idx + 1)),
-          coords: c.coords,
-          idealFor: ["earthquake", "fire", "none"],
-          aiReason: c.areaM2 > 0
-            ? ("Open ground (~" + c.areaM2 + " m²), " + c.roadDistM + "m from campus road — low collapse/smoke risk.")
-            : ("High-connectivity campus open junction (" + c.tags + ") for rapid evacuation.")
-        });
-      });
-
-      highSpots.forEach((c) => {
-        selected.push({
-          name: c.name.includes("Roof") ? c.name : (c.name + " (Upper Floor)"),
-          coords: c.coords,
-          idealFor: ["flood", "tsunami", "none"],
-          aiReason: c.levels >= 2
-            ? (c.levels + "-story reinforced structure (" + c.roadDistM + "m from road) suitable for vertical flood/tsunami refuge.")
-            : "Elevated campus structure selected for vertical flood/tsunami shelter."
-        });
-      });
-
-      if (!selected.some(s => s.idealFor.includes("flood")) && selected.length > 0) {
-        selected[selected.length - 1].idealFor = ["earthquake", "fire", "flood", "tsunami", "none"];
+    async function computeDemCalibratedElevations(targetCoords) {
+      const batch = [mapCenter, ...corsControlPoints.map(c => c.coords), ...targetCoords];
+      const dems = await fetchDemElevations(batch);
+      if (!dems) {
+        return {
+          baselineH: campusBaselineOrthoH,
+          spotGroundElevs: targetCoords.map(() => campusBaselineOrthoH),
+          source: "CORS Baseline (Offline)"
+        };
       }
-      return selected;
+
+      const centerDem = Number.isFinite(dems[0]) ? dems[0] : campusBaselineOrthoH;
+      const cpDems = dems.slice(1, 1 + corsControlPoints.length);
+      const spotDems = dems.slice(1 + corsControlPoints.length);
+
+      // Calibrate DEM surface to Survey of India CORS vertical datum if CORS GCPs carry orthometric H
+      let datumOffset = 0;
+      let offsetCount = 0;
+      corsControlPoints.forEach((cp, i) => {
+        const cpH = Number(cp.orthoHeightM);
+        if (Number.isFinite(cpH) && Number.isFinite(cpDems[i])) {
+          datumOffset += (cpH - cpDems[i]);
+          offsetCount++;
+        }
+      });
+      if (offsetCount > 0) datumOffset /= offsetCount;
+
+      const calibratedBaseline = Number((centerDem + datumOffset).toFixed(1));
+      campusBaselineOrthoH = calibratedBaseline;
+
+      return {
+        baselineH: calibratedBaseline,
+        spotGroundElevs: spotDems.map(v => Number(((Number.isFinite(v) ? v : centerDem) + datumOffset).toFixed(1))),
+        source: offsetCount > 0 ? "DEM Calibrated to SoI CORS Datum" : "SRTM/Copernicus DEM (AMSL)"
+      };
+    }
+
+    async function validateCurrentSafeSpotsWithCors() {
+      if (!safeSpots.length) return;
+      validateExistingBtn.disabled = true;
+      setStatus("Fetching DEM terrain heights & computing CORS-buffered clearance, capacity & exit scores for all " + safeSpots.length + " spots...");
+
+      try {
+        const demResult = await computeDemCalibratedElevations(safeSpots.map(s => s.coords));
+        safeSpots = safeSpots.map((spot, idx) => {
+          const isElevated = Boolean(
+            spot.isElevatedRefuge ||
+            (spot.idealFor.includes("flood") && !spot.idealFor.includes("earthquake")) ||
+            /roof|block|floor|tower|building|academic|library|hostel/i.test(spot.name || "")
+          );
+          const bldgGap = computeBuildingClearanceM(spot.coords[0], spot.coords[1], isElevated ? spot.coords : null);
+          const scored = evaluateCandidateGeodeticAI({
+            ...spot,
+            category: isElevated ? "elevated_building" : "open_ground",
+            areaM2: spot.openAreaSqM || (isElevated ? 1100 : 1800),
+            levels: isElevated ? 3 : 0,
+            buildingClearanceM: bldgGap != null ? bldgGap : (spot.buildingClearanceM || (isElevated ? 4 : 20)),
+            waterDistM: computeWaterDistM(spot.coords[0], spot.coords[1]),
+            exitCount: computeGraphExitRedundancy(spot.coords[0], spot.coords[1]),
+            roadDistM: nearestRoadDistance(spot.coords[0], spot.coords[1])
+          }, demResult.spotGroundElevs[idx], demResult.baselineH);
+          // Preserve admin's manually selected disaster tags while updating all measured geodetic & AI fields
+          return { ...scored, idealFor: spot.idealFor };
+        });
+
+        lastAiEngine = corsControlPoints.length > 0
+          ? "CORS + DEM Geospatial AI"
+          : "DEM + Geospatial AI";
+        renderCorsControlPoints();
+        renderSafeSpots();
+        setStatus("✅ Validated all " + safeSpots.length + " spots using " + demResult.source + " (Baseline H: " + demResult.baselineH + "m AMSL).", "ok");
+      } catch (err) {
+        setStatus("Validation error: " + err.message, "err");
+      } finally {
+        validateExistingBtn.disabled = safeSpots.length === 0;
+      }
     }
 
     async function runAiSafeSpotFinder() {
       if (!spatialCandidates.length) return;
       const keepExisting = safeSpots.length > 0
-        ? confirm("You already have " + safeSpots.length + " safe spots loaded.\n\nClick OK to KEEP existing spots and merge new AI suggestions.\nClick Cancel to REPLACE them with AI suggestions.")
+        ? confirm("You already have " + safeSpots.length + " safe spots loaded.\n\nClick OK to KEEP existing spots and merge new CORS + AI discoveries.\nClick Cancel to REPLACE them with newly discovered spots.")
         : false;
 
       analyzeBtn.disabled = true;
-      setStatus("Calling server-side Gemini AI (/api/ai-spots) to classify evacuation zones...");
+      setStatus("Step 1/2: Fetching DEM terrain elevations & anchoring to SoI CORS datum...");
 
       try {
-        const campusName = campusNameInput.value.trim() || "this campus";
-        const compactList = spatialCandidates.map(c => ({
-          id: c.id,
-          name: c.name,
-          category: c.category,
-          areaM2: c.areaM2,
-          levels: c.levels,
-          roadDistM: c.roadDistM,
-          tags: c.tags
+        const demResult = await computeDemCalibratedElevations(spatialCandidates.map(c => c.coords));
+        const evaluated = spatialCandidates.map((cand, idx) => ({
+          id: cand.id,
+          category: cand.category,
+          ...evaluateCandidateGeodeticAI(cand, demResult.spotGroundElevs[idx], demResult.baselineH)
         }));
 
-        const resp = await fetch("/api/ai-spots", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ campusName: campusName, candidates: compactList })
-        });
+        // Pick top spatially distributed Earthquake/Fire open grounds (up to 5)
+        const openRanked = evaluated
+          .filter(e => !e.isElevatedRefuge)
+          .sort((a, b) => b.eqAiScore - a.eqAiScore);
+        const picked = [];
+        for (const cand of openRanked) {
+          if (picked.every(p => distM(p.coords[0], p.coords[1], cand.coords[0], cand.coords[1]) > 55)) {
+            picked.push(cand);
+          }
+          if (picked.length >= 5) break;
+        }
 
-        let data = {};
-        try { data = await resp.json(); } catch (parseErr) { data = {}; }
-        if (!resp.ok) throw new Error((data && data.error) || ("HTTP " + resp.status));
+        // Pick top spatially distributed Flood/Tsunami elevated refuges (up to 3)
+        const floodRanked = evaluated
+          .filter(e => e.isElevatedRefuge || e.deltaH >= 3)
+          .sort((a, b) => b.floodAiScore - a.floodAiScore);
+        let floodCount = 0;
+        for (const cand of floodRanked) {
+          if (picked.every(p => distM(p.coords[0], p.coords[1], cand.coords[0], cand.coords[1]) > 45)) {
+            picked.push(cand);
+            floodCount++;
+          }
+          if (floodCount >= 3) break;
+        }
 
-        const byId = new Map(spatialCandidates.map(c => [c.id, c]));
-        const mapped = (data.spots || [])
-          .filter(s => byId.has(s.id))
-          .map(s => ({
-            name: String(s.name || byId.get(s.id).name).slice(0, 42),
-            coords: byId.get(s.id).coords,
-            idealFor: Array.isArray(s.idealFor) && s.idealFor.length ? s.idealFor : ["earthquake", "fire", "none"],
-            aiReason: String(s.aiReason || ("Selected by " + (data.model || "Gemini") + " for safe evacuation."))
-          }));
+        // Ensure at least one flood refuge exists even on flat road-only maps
+        if (!picked.some(p => p.idealFor.includes("flood")) && picked.length > 0) {
+          const highest = [...picked].sort((a, b) => b.orthoHeightM - a.orthoHeightM)[0];
+          highest.idealFor = Array.from(new Set([...highest.idealFor, "flood", "tsunami", "none"]));
+        }
 
-        if (mapped.length === 0) throw new Error("Proxy returned no matching candidate IDs.");
+        let finalSpots = picked.map(({ id, category, ...rest }) => rest);
+        let engineTag = corsControlPoints.length > 0 ? "CORS + DEM Geospatial AI" : "DEM + Geospatial AI";
+
+        // Optional secondary label refinement via Gemini (/api/ai-spots) — never overrides real CORS/DEM metrics!
+        if (useGeminiEnhance && useGeminiEnhance.checked && picked.length > 0) {
+          setStatus("Step 2/2: Polishing labels with optional Gemini API while preserving CORS + DEM scores...");
+          try {
+            const campusName = campusNameInput.value.trim() || "this campus";
+            const resp = await fetch("/api/ai-spots", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                campusName: campusName,
+                candidates: picked.map(p => ({
+                  id: p.id,
+                  name: p.name,
+                  category: p.category,
+                  areaM2: p.openAreaSqM,
+                  orthoHeightM: p.orthoHeightM,
+                  deltaH: p.deltaH,
+                  buildingClearanceM: p.buildingClearanceM,
+                  exitCount: p.exitCount,
+                  corsAnchored: p.corsAnchored,
+                  eqAiScore: p.eqAiScore,
+                  floodAiScore: p.floodAiScore
+                }))
+              })
+            });
+            if (resp.ok) {
+              const data = await resp.json();
+              const byId = new Map(picked.map(p => [p.id, p]));
+              if (Array.isArray(data.spots)) {
+                data.spots.forEach(s => {
+                  const target = byId.get(s.id);
+                  if (target && s.name) target.name = String(s.name).slice(0, 44);
+                });
+                finalSpots = picked.map(({ id, category, ...rest }) => rest);
+                engineTag = (corsControlPoints.length > 0 ? "CORS + DEM AI + " : "DEM AI + ") + (data.model || "Gemini");
+              }
+            }
+          } catch (gemErr) {
+            // Silently keep deterministic CORS + DEM results
+          }
+        }
 
         if (keepExisting) {
-          const { merged, added } = mergeSafeSpots(safeSpots, mapped);
+          const { merged, added } = mergeSafeSpots(safeSpots, finalSpots);
           safeSpots = merged;
-          setStatus("✅ Kept existing spots and added " + added + " new AI spots (total " + safeSpots.length + ").", "ok");
+          setStatus("✅ " + engineTag + " (" + demResult.source + "): kept existing spots & added " + added + " validated zones (total " + safeSpots.length + ").", "ok");
         } else {
-          safeSpots = mapped;
-          setStatus("✅ " + (data.model || "Gemini") + " selected " + safeSpots.length + " optimal evacuation spots.", "ok");
+          safeSpots = finalSpots;
+          setStatus("✅ " + engineTag + " (" + demResult.source + ") discovered & scored " + safeSpots.length + " safe spots (Baseline H: " + demResult.baselineH + "m AMSL).", "ok");
         }
-        lastAiEngine = (data.model || "Gemini") + " + Spatial";
+
+        lastAiEngine = engineTag;
+        renderCorsControlPoints();
         renderSafeSpots();
       } catch (err) {
-        const fallbackSpots = runSpatialFallback();
-        if (keepExisting) {
-          const { merged, added } = mergeSafeSpots(safeSpots, fallbackSpots);
-          safeSpots = merged;
-          setStatus("AI proxy fallback (" + err.message + ") → Kept existing spots & merged " + added + " Spatial AI spots (total " + safeSpots.length + ").", "err");
-        } else {
-          safeSpots = fallbackSpots;
-          setStatus("AI proxy fallback (" + err.message + ") → Spatial AI selected " + safeSpots.length + " safe spots.", "err");
-        }
-        lastAiEngine = "Spatial AI Fallback";
-        renderSafeSpots();
+        setStatus("Geospatial AI error: " + err.message, "err");
       } finally {
         analyzeBtn.disabled = false;
       }
@@ -1424,12 +1983,13 @@
       spotMarkersLayer.clearLayers();
       spotCountEl.textContent = safeSpots.length;
       publishBtn.disabled = !(optimizedGeoJson && safeSpots.length > 0);
+      validateExistingBtn.disabled = !(optimizedGeoJson && safeSpots.length > 0);
       if (editingCampusId) {
         publishBtn.textContent = "💾 Save Updates to Existing Map (" + safeSpots.length + " Spots)";
       }
 
       if (safeSpots.length === 0) {
-        spotListEl.innerHTML = '<div style="font-size:11px; color:#64748b;">No safe spots yet. Load an existing map, run AI Finder, or click "+ Click Map".</div>';
+        spotListEl.innerHTML = '<div style="font-size:11px; color:#64748b;">No safe spots yet. Load an existing map, run CORS + Spatial AI, or click "+ Click Map".</div>';
         return;
       }
 
@@ -1443,14 +2003,19 @@
           iconAnchor: [13, 13]
         });
 
+        const popupMeta =
+          (spot.eqAiScore != null ? ("<br/><small style='color:#4ade80;'>EQ/Fire AI: " + spot.eqAiScore + "/100 • Flood AI: " + (spot.floodAiScore ?? "--") + "/100</small>") : "") +
+          (spot.orthoHeightM != null ? ("<br/><small style='color:#38bdf8;'>EGM2008 H: " + spot.orthoHeightM + "m AMSL" + (spot.capacityStudents ? (" • ~" + spot.capacityStudents + " students") : "") + "</small>") : "") +
+          (spot.corsAnchored ? ("<br/><small style='color:#00d2d3;'>📡 CORS-Anchored (" + escHtml(spot.corsAnchorId || "GCP") + ")</small>") : "");
+
         const marker = L.marker(spot.coords, { icon, draggable: true })
-          .bindPopup("<b>#" + (idx + 1) + " " + escHtml(spot.name) + "</b><br/><small>" + escHtml(spot.idealFor.filter(x => x !== "none").join(", ")) + "</small><br/><small>Drag pin to reposition</small>")
+          .bindPopup("<b>#" + (idx + 1) + " " + escHtml(spot.name) + "</b><br/><small>" + escHtml(spot.idealFor.filter(x => x !== "none").join(", ")) + "</small>" + popupMeta + "<br/><small>Drag pin to reposition</small>")
           .addTo(spotMarkersLayer);
 
         marker.on("dragend", (ev) => {
           const ll = ev.target.getLatLng();
           safeSpots[idx].coords = [Number(ll.lat.toFixed(6)), Number(ll.lng.toFixed(6))];
-          setStatus('Moved "' + safeSpots[idx].name + '" to ' + safeSpots[idx].coords[0] + ", " + safeSpots[idx].coords[1] + ". Click Save Updates to publish.", "ok");
+          setStatus('Moved "' + safeSpots[idx].name + '" to ' + safeSpots[idx].coords[0] + ", " + safeSpots[idx].coords[1] + ". Click Validate & Score or Save Updates.", "ok");
         });
 
         const item = document.createElement("div");
@@ -1461,6 +2026,13 @@
           return '<button class="tag-btn' + activeClass + '" data-tag="' + d + '" data-idx="' + idx + '">' + d + "</button>";
         }).join("");
 
+        const scorePills = [];
+        if (spot.eqAiScore != null) scorePills.push('<span class="score-pill eq">EQ ' + spot.eqAiScore + '/100</span>');
+        if (spot.floodAiScore != null) scorePills.push('<span class="score-pill fl">FL ' + spot.floodAiScore + '/100</span>');
+        if (spot.orthoHeightM != null) scorePills.push('<span class="score-pill">H:' + spot.orthoHeightM + 'm</span>');
+        if (spot.capacityStudents) scorePills.push('<span class="score-pill">~' + spot.capacityStudents + ' ppl</span>');
+        if (spot.corsAnchored) scorePills.push('<span class="score-pill cors">📡 ' + escHtml(spot.corsAnchorId || "CORS") + '</span>');
+
         item.innerHTML =
           '<div class="spot-head">' +
             '<span style="font-size:11px; color:#e2b714; font-weight:800; min-width:20px;">#' + (idx + 1) + "</span>" +
@@ -1468,6 +2040,7 @@
             '<button class="btn-dark btn-xs" title="Locate on map" data-focus="' + idx + '">🎯</button>' +
             '<button class="btn-red" title="Delete spot" data-del="' + idx + '">✕</button>' +
           "</div>" +
+          (scorePills.length ? ('<div class="score-row">' + scorePills.join("") + "</div>") : "") +
           '<div class="tags">' + tagsHtml + "</div>" +
           '<div class="reason">🤖 ' + escHtml(spot.aiReason || "Manual admin spot") + "</div>";
         spotListEl.appendChild(item);
@@ -1565,6 +2138,7 @@
       map = L.map("map", { zoomControl: true }).setView([13.6288, 79.4071], 16);
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(map);
       spotMarkersLayer = L.layerGroup().addTo(map);
+      corsMarkersLayer = L.layerGroup().addTo(map);
       sosMarkersLayer = L.layerGroup().addTo(map);
       setTimeout(() => map.invalidateSize(), 150);
 
@@ -1717,8 +2291,64 @@
         await remove(ref(db, "sos_reports"));
       });
 
+      loadSvuGcpBtn.addEventListener("click", () => {
+        corsControlPoints = DEFAULT_SVU_GCPS.map(c => ({ ...c, coords: [...c.coords] }));
+        campusBaselineOrthoH = 156.4;
+        renderCorsControlPoints();
+        if (map && corsControlPoints.length) map.flyTo(corsControlPoints[0].coords, 17, { duration: 0.6 });
+        setStatus("📡 Loaded 3 verified SVU SoI IVRS CORS Control Points (CP-1 to CP-3, H:156.4m AMSL, ±0.70m SD).", "ok");
+      });
+
+      importCorsBtn.addEventListener("click", () => corsFileInput.click());
+
+      corsFileInput.addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const imported = parseCorsFileContent(text, file.name);
+          if (!imported.length) {
+            setStatus("Could not find CORS lat/lng columns in " + file.name + ". Use svu_cors_validation.csv or GeoJSON.", "err");
+            return;
+          }
+          corsControlPoints = imported;
+          renderCorsControlPoints();
+          if (map) map.flyTo(imported[0].coords, 17, { duration: 0.6 });
+          setStatus("📡 Imported " + imported.length + " CORS Control Point(s) from " + file.name + ". Now run CORS + Spatial AI!", "ok");
+        } catch (err) {
+          setStatus("CORS import failed: " + err.message, "err");
+        } finally {
+          corsFileInput.value = "";
+        }
+      });
+
+      clearCorsBtn.addEventListener("click", () => {
+        corsControlPoints = [];
+        renderCorsControlPoints();
+        setStatus("Cleared CORS Control Points for this campus.");
+      });
+
+      addCorsModeBtn.addEventListener("click", () => {
+        addCorsMode = !addCorsMode;
+        if (addCorsMode) {
+          addSpotMode = false;
+          addSpotModeBtn.textContent = "📍 + Click Map";
+          addSpotModeBtn.className = "btn-dark";
+        }
+        addCorsModeBtn.textContent = addCorsMode ? "✅ Done GCP" : "📍 + GCP";
+        addCorsModeBtn.className = addCorsMode ? "btn-cyan btn-xs" : "btn-dark btn-xs";
+        mapBanner.textContent = addCorsMode
+          ? "CLICK ON THE MAP to drop a Survey of India CORS Ground Control Point (GCP)"
+          : "Live Command Map • Monitoring SOS alerts & campus safe zones";
+      });
+
       addSpotModeBtn.addEventListener("click", () => {
         addSpotMode = !addSpotMode;
+        if (addSpotMode) {
+          addCorsMode = false;
+          addCorsModeBtn.textContent = "📍 + GCP";
+          addCorsModeBtn.className = "btn-dark btn-xs";
+        }
         addSpotModeBtn.textContent = addSpotMode ? "✅ Done Clicking" : "📍 + Click Map";
         addSpotModeBtn.className = addSpotMode ? "btn-gold" : "btn-dark";
         mapBanner.textContent = addSpotMode
@@ -1726,16 +2356,43 @@
           : (editingCampusId ? ("✏️ Editing " + campusNameInput.value + " (" + safeSpots.length + " safe spots)") : "Live Command Map • Monitoring SOS alerts & campus safe zones");
       });
 
+      validateExistingBtn.addEventListener("click", validateCurrentSafeSpotsWithCors);
+
       map.on("click", (e) => {
+        const lat = Number(e.latlng.lat.toFixed(6));
+        const lng = Number(e.latlng.lng.toFixed(6));
+        if (addCorsMode) {
+          const hInput = prompt("Enter EGM2008 Orthometric Height H (meters AMSL) for CP-" + (corsControlPoints.length + 1) + " (leave blank for auto DEM):", String(campusBaselineOrthoH));
+          const parsedH = hInput !== null && hInput.trim() !== "" && Number.isFinite(Number(hInput))
+            ? Number(Number(hInput).toFixed(1))
+            : campusBaselineOrthoH;
+          corsControlPoints.push({
+            id: "CP-" + (corsControlPoints.length + 1),
+            label: "CORS Control CP-" + (corsControlPoints.length + 1),
+            coords: [lat, lng],
+            orthoHeightM: parsedH,
+            sdM: VERIFIED_CORS_SD_M
+          });
+          renderCorsControlPoints();
+          setStatus("📡 Placed CORS Control CP-" + corsControlPoints.length + " at " + lat + ", " + lng + " (H:" + parsedH + "m).", "ok");
+          return;
+        }
         if (!addSpotMode) return;
-        safeSpots.push({
+        const bldgGap = computeBuildingClearanceM(lat, lng);
+        const scored = evaluateCandidateGeodeticAI({
           name: "Safe Zone " + (safeSpots.length + 1),
-          coords: [Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6))],
-          idealFor: ["earthquake", "fire", "flood", "tsunami", "none"],
-          aiReason: "Verified and placed manually by campus administrator."
-        });
+          coords: [lat, lng],
+          category: "open_ground",
+          areaM2: 1600,
+          levels: 0,
+          buildingClearanceM: bldgGap != null ? bldgGap : 18,
+          waterDistM: computeWaterDistM(lat, lng),
+          exitCount: computeGraphExitRedundancy(lat, lng),
+          roadDistM: nearestRoadDistance(lat, lng)
+        }, campusBaselineOrthoH, campusBaselineOrthoH);
+        safeSpots.push(scored);
         renderSafeSpots();
-        setStatus("Added Safe Zone #" + safeSpots.length + " (total " + safeSpots.length + " spots). Click Save Updates when finished.", "ok");
+        setStatus("Added & auto-scored Safe Zone #" + safeSpots.length + " (EQ " + scored.eqAiScore + "/100). Click 'Validate & Score Current Spots' for DEM elevation.", "ok");
       });
 
       fileInput.addEventListener("change", async (e) => {
@@ -1810,6 +2467,8 @@
             city: city,
             center: mapCenter,
             safeSpots: spotsToSave,
+            corsControlPoints: corsControlPoints,
+            baselineOrthoH: campusBaselineOrthoH,
             geojsonStr: geojsonStr,
             aiEngine: lastAiEngine,
             updatedAt: now
@@ -1820,6 +2479,8 @@
             city: city,
             center: mapCenter,
             spotCount: spotsToSave.length,
+            corsGcpCount: corsControlPoints.length,
+            baselineOrthoH: campusBaselineOrthoH,
             roadCount: optimizedGeoJson.features.length,
             aiEngine: lastAiEngine,
             sizeKB: sizeKB,
@@ -1851,6 +2512,8 @@
           '  way["landuse"~"grass|recreation_ground"]({{bbox}});',
           '  node["emergency"="assembly_point"]({{bbox}});',
           '  way["building"]({{bbox}});',
+          '  way["waterway"]({{bbox}});',
+          '  way["natural"="water"]({{bbox}});',
           ");",
           "out body;",
           ">;",
