@@ -298,16 +298,31 @@ const getSafeSpotVisual = (count) => {
   };
 };
 
-// Field-calibrated smartphone benchmarks from Survey of India IVRS walk_summary.json
-const VERIFIED_RAW_SD_M = walkSummary?.mean_horiz_sd_raw_m ?? 2.539;
-const VERIFIED_CORS_SD_M = walkSummary?.mean_horiz_sd_cors_rts_m ?? 0.704;
-const VERIFIED_RAW_RMS_M = walkSummary?.stationary_25s_rms_raw_m ?? 3.668;
-const VERIFIED_CORS_RMS_M = walkSummary?.stationary_25s_rms_rts_m ?? 1.373;
-const VERIFIED_SHIFT_M = walkSummary?.mean_correction_shift_m ?? 4.189;
-const VERIFIED_CORS_BUFFER_M = walkSummary?.mean_astar_hazard_buffer_m ?? 1.82;
+// Field-calibrated smartphone benchmarks from Survey of India IVRS walk_summary.json (S24 L1+L5 RTK / DGNSS adaptive)
+const VERIFIED_RAW_SD_M = walkSummary?.mean_horiz_sd_raw_m ?? 1.708;
+const VERIFIED_CORS_SD_M = walkSummary?.mean_horiz_sd_cors_rts_m ?? 0.153;
+const VERIFIED_RAW_RMS_M = walkSummary?.stationary_25s_rms_raw_m ?? 3.575;
+const VERIFIED_CORS_RMS_M = walkSummary?.stationary_25s_rms_rts_m ?? 0.114;
+const VERIFIED_RAW_R95_M = walkSummary?.stationary_25s_r95_raw_m ?? 5.889;
+const VERIFIED_CORS_R95_M = walkSummary?.stationary_25s_r95_rts_m ?? 0.238;
+const VERIFIED_SHIFT_M = walkSummary?.mean_correction_shift_m ?? 3.046;
+const VERIFIED_CORS_BUFFER_M = walkSummary?.mean_astar_hazard_buffer_m ?? 1.5;
 const VERIFIED_RAW_BUFFER_M = Number(Math.min(10, Math.max(4.5, 2.5 * VERIFIED_RAW_SD_M)).toFixed(2));
 const SD_REDUCTION_PCT = Math.round(((VERIFIED_RAW_SD_M - VERIFIED_CORS_SD_M) / VERIFIED_RAW_SD_M) * 100);
 const RMS_REDUCTION_PCT = Math.round(((VERIFIED_RAW_RMS_M - VERIFIED_CORS_RMS_M) / VERIFIED_RAW_RMS_M) * 100);
+const R95_REDUCTION_PCT = Math.round(((VERIFIED_RAW_R95_M - VERIFIED_CORS_R95_M) / VERIFIED_RAW_R95_M) * 100);
+const VERIFIED_ADR_PCT = walkSummary?.adr_valid_pct ?? 69.75;
+const VERIFIED_Q1_FIX = walkSummary?.quality_breakdown?.Q1_RTK_Fix ?? 0;
+const VERIFIED_Q2_FLOAT = walkSummary?.quality_breakdown?.Q2_RTK_Float ?? 0;
+const VERIFIED_Q4_DGNSS = walkSummary?.quality_breakdown?.Q4_DGNSS ?? 0;
+const VERIFIED_IS_RTK = walkSummary?.mode_selected === 'RTK_KINEMATIC_GSDC' || (VERIFIED_Q1_FIX + VERIFIED_Q2_FLOAT) > 0;
+const VERIFIED_FIX_TIER = VERIFIED_IS_RTK ? 'RTK_ADR' : 'DGNSS_CORS';
+const VERIFIED_SOURCE_TAG = VERIFIED_IS_RTK ? 'CORS_RTK_ADR' : 'CORS_DGNSS_RTS';
+const VERIFIED_MODE_LABEL = VERIFIED_IS_RTK ? 'RTK+ADR' : 'DGNSS+RTS';
+const VERIFIED_LOCK_SHORT = VERIFIED_IS_RTK ? 'Q1/Q2 RTK' : 'Q4 Lock';
+const VERIFIED_QUALITY_SUMMARY = VERIFIED_IS_RTK
+  ? `${VERIFIED_Q1_FIX + VERIFIED_Q2_FLOAT}/${walkSummary?.epochs_cors ?? 367} Q1/Q2 (${VERIFIED_Q1_FIX} Fix, ${VERIFIED_Q2_FLOAT} Float)`
+  : `${VERIFIED_Q4_DGNSS}/${walkSummary?.epochs_cors ?? 163} Q4`;
 
 const RAW_WALK_TRACK = Array.isArray(walkSummary?.raw_track) ? walkSummary.raw_track : [];
 const CORS_WALK_TRACK = Array.isArray(walkSummary?.cors_track) ? walkSummary.cors_track : [];
@@ -742,7 +757,7 @@ function getNearestNode(graph, targetLat, targetLng) {
 }
 
 // Uncertainty-Aware A* Algorithm: expands each hazard radius by the evacuee's dynamic positioning buffer (2.5 * sd_h)
-function calculateAStarRoute(graph, startId, goalId, activeDisaster, obstacles = [], userHazardBufferM = 1.82) {
+function calculateAStarRoute(graph, startId, goalId, activeDisaster, obstacles = [], userHazardBufferM = VERIFIED_CORS_BUFFER_M) {
   if (!graph[startId] || !graph[goalId]) return { path: [], cost: Infinity, riskPenalty: Infinity };
   let openSet = [startId];
   let cameFrom = {};
@@ -1244,7 +1259,7 @@ export default function App() {
   const [showFieldProof, setShowFieldProof] = useState(false);
   const [isReplaying, setIsReplaying] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
-  const [replaySpeed, setReplaySpeed] = useState(2); // 1x, 2x, 4x
+  const [replaySpeed, setReplaySpeed] = useState(2); // 1x, 2x, 4x, 8x
   const [localDemoAlert, setLocalDemoAlert] = useState(false);
 
   // Offline status & queued sync state
@@ -1477,7 +1492,7 @@ export default function App() {
 
   // Continuous dynamic positioning tiers: ADR RTK (<=0.5m) -> No-ADR DGNSS (<=2.5m) -> Standard GPS (>2.5m)
   const fixTier = useMemo(() => {
-    if (navMode === 'cors') return 'DGNSS_CORS';
+    if (navMode === 'cors') return VERIFIED_FIX_TIER;
     if (navMode === 'sim' || gpsAccuracy === null) return 'STD_GPS';
     if (gpsAccuracy <= 0.5) return 'RTK_ADR';
     if (gpsAccuracy <= 2.5) return 'DGNSS_CORS';
@@ -1491,16 +1506,17 @@ export default function App() {
       ? 'CORS_DGNSS_RTS'
       : 'STD_GPS';
 
-  // Smooth continuous A* uncertainty buffer (2.5 * accuracy) with no cliff jump across ADR, No-ADR DGNSS, and Raw GPS
+  // Smooth continuous A* uncertainty buffer (2.5 * accuracy) with 1.50m RTK safety floor and continuous scaling up to 10m
   const userHazardBufferM = useMemo(() => {
     if (navMode === 'cors') return VERIFIED_CORS_BUFFER_M;
     if (navMode === 'gps' && gpsAccuracy !== null) {
       if (gpsAccuracy <= 0.5) {
-        return Number(Math.max(1.2, 2.5 * gpsAccuracy).toFixed(2));
+        return Number(Math.max(VERIFIED_CORS_BUFFER_M, 2.5 * gpsAccuracy).toFixed(2));
       }
       if (gpsAccuracy <= 2.5) {
-        return Number(Math.min(VERIFIED_RAW_BUFFER_M, Math.max(1.5, 2.5 * gpsAccuracy)).toFixed(2));
+        return Number(Math.min(VERIFIED_RAW_BUFFER_M, Math.max(VERIFIED_CORS_BUFFER_M, 2.5 * gpsAccuracy)).toFixed(2));
       }
+      return Number(Math.min(10, Math.max(VERIFIED_RAW_BUFFER_M, 2.5 * gpsAccuracy)).toFixed(2));
     }
     return VERIFIED_RAW_BUFFER_M;
   }, [navMode, gpsAccuracy]);
@@ -1742,6 +1758,14 @@ export default function App() {
     const rawPos = RAW_WALK_TRACK[rawIdx] || corsPos;
     const ptMeta = CORS_WALK_POINTS[clampedIdx] || null;
     const corsBufM = Number((ptMeta?.hazard_buffer_m ?? VERIFIED_CORS_BUFFER_M).toFixed(2));
+    const epochQ = ptMeta?.q ?? ptMeta?.quality ?? null;
+    const qualityTag = epochQ === 1
+      ? 'Q1 Fix'
+      : epochQ === 2
+        ? 'Q2 Float'
+        : epochQ === 4
+          ? 'Q4 DGNSS'
+          : VERIFIED_LOCK_SHORT;
     const liveDriftM = getDistanceInMeters(rawPos[0], rawPos[1], corsPos[0], corsPos[1]);
 
     return {
@@ -1753,6 +1777,7 @@ export default function App() {
       rawTrail: RAW_WALK_TRACK.slice(0, rawIdx + 1),
       corsBufM,
       rawBufM: VERIFIED_RAW_BUFFER_M,
+      qualityTag,
       liveDriftM,
       isStandstillPhase: clampedIdx < 25
     };
@@ -1769,7 +1794,7 @@ export default function App() {
       lng: anchor[1] + 0.000175,
       radius: 15,
       accuracy: VERIFIED_CORS_SD_M,
-      source: 'CORS_DGNSS_RTS',
+      source: VERIFIED_SOURCE_TAG,
       type: 'debris',
       isLocalDemo: true
     };
@@ -1807,7 +1832,7 @@ export default function App() {
   // Replay timer loop (1x = 1 Hz real time, 2x = 2 Hz, 4x = 4 Hz)
   useEffect(() => {
     if (!isFieldReplayOpen || !isReplaying) return;
-    const intervalMs = Math.max(120, Math.round(1000 / replaySpeed));
+    const intervalMs = Math.max(100, Math.round(1000 / replaySpeed));
     const id = setInterval(() => {
       setReplayIndex(prev => {
         if (prev >= TOTAL_REPLAY_EPOCHS - 1) {
@@ -2126,7 +2151,7 @@ export default function App() {
       lng: Number((userLocation[1] + 0.00048).toFixed(6)),
       orthoHeightM: Number(orthoHeight),
       accuracy: VERIFIED_CORS_SD_M,
-      source: 'CORS_DGNSS_RTS',
+      source: VERIFIED_SOURCE_TAG,
       campusId: activeCampusId,
       campusName: activeCampusName,
       status: asSos ? 'SOS' : 'OK',
@@ -2174,7 +2199,7 @@ export default function App() {
   };
 
   const cycleReplaySpeed = () => {
-    setReplaySpeed(prev => (prev === 1 ? 2 : prev === 2 ? 4 : 1));
+    setReplaySpeed(prev => (prev === 1 ? 2 : prev === 2 ? 4 : prev === 4 ? 8 : 1));
   };
 
   const toggleDemoMode = () => {
@@ -2225,7 +2250,7 @@ export default function App() {
       if (distFromCampus > 2000) setUserLocation(activeCampusCenter);
       setGpsAccuracy(VERIFIED_CORS_SD_M);
       setEllipsoidalAlt(66.37);
-      notifyUser('📡 Test: SoI CORS', `Same pin tightened to ±${VERIFIED_CORS_BUFFER_M}m A* buffer - tap map to test corridors.`, 'info');
+      notifyUser(`📡 Test: SoI ${VERIFIED_MODE_LABEL}`, `Same pin tightened to ±${VERIFIED_CORS_SD_M.toFixed(2)}m SD (±${VERIFIED_CORS_BUFFER_M}m A* buffer) - tap map to test corridors.`, 'info');
     } else {
       hasRealFixRef.current = false;
       setGpsAccuracy(null);
@@ -2402,7 +2427,7 @@ export default function App() {
         } catch (e) {}
 
         subscription = await Location.watchPositionAsync(
-          { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 2000, distanceInterval: 2 },
+          { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 1000, distanceInterval: 0 },
           (loc) => {
             if (!isMounted) return;
             pushGpsToWeb({
@@ -2468,7 +2493,7 @@ export default function App() {
           return [latitude, longitude];
         }
         const moved = getDistanceInMeters(prev[0], prev[1], latitude, longitude);
-        const threshold = accVal && accVal <= 0.5 ? 0.25 : accVal && accVal <= 2.5 ? 0.6 : 3.0;
+        const threshold = accVal && accVal <= 0.25 ? 0.1 : accVal && accVal <= 0.5 ? 0.2 : accVal && accVal <= 2.5 ? 0.6 : 2.5;
         if (moved < threshold) return prev;
         return [latitude, longitude];
       });
@@ -2518,7 +2543,7 @@ export default function App() {
         if (status !== 'granted' || !isMounted) return;
 
         subscription = await Location.watchPositionAsync(
-          { accuracy: Location.Accuracy.High, timeInterval: 3000, distanceInterval: 5 },
+          { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 1000, distanceInterval: 0 },
           (loc) => {
             applyGpsFix(loc.coords.latitude, loc.coords.longitude, loc.coords.accuracy, loc.coords.heading, loc.coords.altitude);
           }
@@ -2926,7 +2951,7 @@ export default function App() {
       verifiedAt: now,
       expiresAt: now + SAFE_SPOT_VERIFY_TTL_MS,
       accuracy: Number(effectiveAccuracy.toFixed(2)),
-      source: isCorsFix ? 'CORS_DGNSS_RTS' : 'STD_GPS'
+      source: isCorsFix ? (fixTier === 'RTK_ADR' ? 'CORS_RTK_ADR' : 'CORS_DGNSS_RTS') : 'STD_GPS'
     };
 
     setSpotVerifications(prev => {
@@ -3069,7 +3094,7 @@ export default function App() {
       : `📡 SoI ${corsMountpoint} STANDBY (Caster Offline) • Calibrated A* Buf ±${userHazardBufferM}m`;
 
   const accuracyLabel = navMode === 'cors'
-    ? `SoI ${corsMountpoint} DGNSS+RTS (±${VERIFIED_CORS_SD_M.toFixed(2)}m SD) | H:${orthoHeight}m`
+    ? `SoI ${corsMountpoint} ${VERIFIED_MODE_LABEL} (±${VERIFIED_CORS_SD_M.toFixed(2)}m SD) | H:${orthoHeight}m`
     : navMode === 'sim'
       ? `TEST RAW GPS (±${(gpsAccuracy ?? VERIFIED_RAW_SD_M).toFixed(2)}m SD)`
       : gpsAccuracy !== null
@@ -3628,7 +3653,7 @@ export default function App() {
                     <b style={{ color: '#38bdf8' }}>📍 {cp.label}</b><br />
                     <span style={{ color: '#e2e8f0' }}>WGS84: {cp.coords[0].toFixed(6)}, {cp.coords[1].toFixed(6)}</span><br />
                     <span style={{ color: '#00d2d3', fontWeight: 'bold' }}>EGM2008 H: {cp.orthoHeightM}m AMSL</span><br />
-                    <span style={{ color: '#94a3b8' }}>SoI IVRS DGNSS (±{VERIFIED_CORS_SD_M.toFixed(2)}m SD)</span>
+                    <span style={{ color: '#94a3b8' }}>SoI IVRS {VERIFIED_MODE_LABEL} (±{VERIFIED_CORS_SD_M.toFixed(2)}m SD)</span>
                   </div>
                 </Popup>
               </Marker>
@@ -3685,9 +3710,9 @@ export default function App() {
                         )}
                         <span style={{ color: isPrecisionObs ? '#00d2d3' : '#ffa502', fontSize: '11px' }}>
                           {obs.source === 'CORS_RTK_ADR' || obs.source === 'CORS_RTK'
-                            ? `📡 SoI CORS RTK+ADR (±${obs.accuracy ?? '0.20'}m)`
+                            ? `📡 SoI CORS RTK+ADR (±${obs.accuracy ?? VERIFIED_CORS_SD_M.toFixed(2)}m)`
                             : isPrecisionObs
-                              ? `📡 SoI IVRS DGNSS (±${obs.accuracy ?? VERIFIED_CORS_SD_M.toFixed(2)}m)`
+                              ? `📡 SoI IVRS ${VERIFIED_MODE_LABEL} (±${obs.accuracy ?? VERIFIED_CORS_SD_M.toFixed(2)}m)`
                               : `📱 Std GPS (±${obs.accuracy ?? 12}m)`}
                         </span>
                       </div>
@@ -3808,7 +3833,7 @@ export default function App() {
           <View style={styles.fieldProofCard}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
               <Text selectable={false} style={{ color: '#00d2d3', fontWeight: 'bold', fontSize: 11, letterSpacing: 0.3 }}>
-                📡 LIVE SVU FIELD REPLAY • SoI IVRS vs RAW GPS
+                📡 LIVE SVU FIELD REPLAY • SoI IVRS {VERIFIED_MODE_LABEL} vs RAW GPS
               </Text>
               <TouchableOpacity onPress={closeFieldReplay} style={{ paddingHorizontal: 6, paddingVertical: 2 }}>
                 <Text selectable={false} style={{ color: '#aaa', fontWeight: 'bold', fontSize: 13 }}>✕</Text>
@@ -3867,7 +3892,7 @@ export default function App() {
 
             <View style={styles.metricGrid}>
               <View style={[styles.metricBox, { borderColor: 'rgba(0,210,211,0.45)' }]}>
-                <Text selectable={false} style={[styles.metricLabel, { color: '#00d2d3' }]}>━━ SoI IVRS + RTS</Text>
+                <Text selectable={false} style={[styles.metricLabel, { color: '#00d2d3' }]}>━━ SoI IVRS {VERIFIED_MODE_LABEL}</Text>
                 <Text selectable={false} style={styles.metricVal}>
                   {replayComparison
                     ? replayComparison.corsRoute.cost === Infinity
@@ -3877,8 +3902,8 @@ export default function App() {
                 </Text>
                 <Text selectable={false} style={styles.metricSub}>
                   {replayComparison
-                    ? `Buf ±${replaySnapshot.corsBufM}m • Q4 Lock`
-                    : `SD ${VERIFIED_CORS_SD_M.toFixed(2)}m (-${SD_REDUCTION_PCT}%)`}
+                    ? `Buf ±${replaySnapshot.corsBufM}m • ${replaySnapshot.qualityTag}`
+                    : `SD ${VERIFIED_CORS_SD_M.toFixed(2)}m (-${SD_REDUCTION_PCT}%) • ${replaySnapshot.qualityTag}`}
                 </Text>
               </View>
 
@@ -3900,7 +3925,7 @@ export default function App() {
             </View>
 
             <Text selectable={false} style={{ color: '#94a3b8', fontSize: 9.5, marginTop: 5, textAlign: 'center' }}>
-              Verified Walk: RMS {VERIFIED_RAW_RMS_M.toFixed(2)}→{VERIFIED_CORS_RMS_M.toFixed(2)}m (-{RMS_REDUCTION_PCT}%) • {walkSummary?.quality_breakdown?.Q4_DGNSS ?? 163}/{walkSummary?.epochs_cors ?? 163} Q4 • Mean shift {VERIFIED_SHIFT_M.toFixed(2)}m
+              Verified Walk: RMS {VERIFIED_RAW_RMS_M.toFixed(2)}→{VERIFIED_CORS_RMS_M.toFixed(2)}m (-{RMS_REDUCTION_PCT}%) • R95 {VERIFIED_RAW_R95_M.toFixed(2)}→{VERIFIED_CORS_R95_M.toFixed(2)}m (-{R95_REDUCTION_PCT}%) • {VERIFIED_QUALITY_SUMMARY}{VERIFIED_IS_RTK ? ` • ADR ${Number(VERIFIED_ADR_PCT).toFixed(1)}%` : ''} • Shift {VERIFIED_SHIFT_M.toFixed(2)}m
             </Text>
           </View>
         )}
@@ -4203,7 +4228,7 @@ export default function App() {
             }}
           >
             {navMode === 'cors'
-              ? '📡 TEST: SoI CORS'
+              ? (VERIFIED_IS_RTK ? '📡 TEST: RTK+ADR' : '📡 TEST: SoI CORS')
               : navMode === 'sim'
                 ? '🧪 TEST: RAW GPS'
                 : fixTier === 'RTK_ADR'
@@ -5170,8 +5195,7 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 3,
     backgroundColor: '#e2b714'
-  }
-,
+  },
   splashOverlay: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: '#323437',
@@ -5357,8 +5381,7 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     fontWeight: '700',
     letterSpacing: 1
-  }
-,
+  },
   compassResetBtn: {
     marginBottom: 8,
     paddingVertical: 8,
