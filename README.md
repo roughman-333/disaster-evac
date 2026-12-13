@@ -1,175 +1,208 @@
-# 🛡️ Disaster Evac — CORS-Powered Emergency Evacuation App
+# 🛡️ Disaster Evac (v1.0.1) — CORS-Powered Emergency Evacuation System
 
-**IITTNiF CORS Hackathon • Problem Statement #4: Disaster Preparedness for Schools**
+**National AI Hackathon on CORS 2026 (IITTNiF) • Problem Statement #4: Disaster Preparedness for Schools**
 
-**Disaster Evac** is a high-precision, offline-resilient mobile and web evacuation platform powered by **Survey of India (SoI) CORS** positioning, **AI-assisted safe-zone classification**, and **Uncertainty-Aware A\*** routing. Designed for schools and university campuses, it dynamically routes students around active roadblocks to the nearest verified assembly points, tracks orthometric elevation for flood and tsunami refuge, and coordinates live Squad and Medical SOS responses.
+**Disaster Evac** is an offline-resilient mobile and web evacuation platform powered by **Survey of India (SoI) CORS**, **AI-assisted safe-zone classification**, and **Uncertainty-Aware A\*** routing. Built for schools and university campuses, it dynamically reroutes students around live roadblocks to verified open-ground assembly zones, computes EGM2008 orthometric elevation for flood and tsunami safety, and coordinates live Squad and Medical SOS responses—scaling smoothly from budget No-ADR smartphones to dual-frequency L1+L5 RTK+ADR devices.
+
+---
 
 ## 🔗 Live Deployments & Downloads
 
-* **Student Web App (Live):** <https://disaster-evac-map.vercel.app/>
-* **Admin Map & AI Safe-Spot Console:** <https://disaster-evac-map.vercel.app/admin.html>
-* **Standalone Android APK (Expo EAS):** <https://expo.dev/accounts/karthik333p/projects/disaster-evac/builds/4ad0eddf-2dcc-40f8-b293-166a5cba5c9b>
-* **Demo Video, Technical Report & Backup APK (Google Drive):** <https://drive.google.com/drive/folders/1B3kofERmJ35eBxjsGpNk9fZP09FT0uKS?usp=drive_link>
+| Resource | Link |
+|---|---|
+| **Student Web App (Live)** | https://disaster-evac-map.vercel.app/ |
+| **Admin Map & AI Safe-Spot Console** | https://disaster-evac-map.vercel.app/admin.html |
+| **Standalone Android APK (`v1.0.1` — Expo EAS)** | https://expo.dev/accounts/karthik333p/projects/disaster-evac/builds/f9daf8a2-5fa6-4d5b-9f5e-dbd69d332d56 |
+| **Demo Video, Technical Report & Backup APK (Google Drive)** | https://drive.google.com/drive/folders/1B3kofERmJ35eBxjsGpNk9fZP09FT0uKS?usp=drive_link |
+
+---
+
+## 🆕 Key Upgrades in v1.0.1 (Dec 13, 2026)
+
+* **Empirically Validated Tier 1 (`RTK_ADR`) Field Performance:** Completed a 367-epoch Samsung S24 dual-frequency (`L1 + L5`) carrier-phase ADR field walk against SoI Region 3 `IVRS`, achieving **$0.114\text{ m}$ ($11.4\text{ cm}$)** stationary RMS (**96.8% reduction** vs. raw GPS), **$0.238\text{ m}$ ($23.8\text{ cm}$)** R95 (**96.0% reduction**), and **367 / 367** RTK-Kinematic Fix/Float epochs (`walk_summary.json`, `s24_walk/`).
+* **v1.0.1 Android APK Release:** Published updated EAS build integrating S24 RTK+ADR calibration, **1 Hz GPS tracking**, tightened **$1.50\text{ m}$** A\* hazard buffering, and upgraded in-app **IVRS Replay** logic.
+* **24/7 Cloud-Hosted SoI CORS Bridge:** Deployed `cors-bridge` to an always-on **Oracle Cloud Ubuntu VM** managed by **PM2** (with `pm2-logrotate`), streaming live SoI Region 3 `IVRS` RTCM3 corrections and syncing real-time `SoI IVRS LIVE • RTCM3` telemetry to Firebase without requiring a local laptop.
+* **Path-Scoped Production Firebase Security Rules:** Replaced temporary Test Mode access with scoped Realtime Database rules governing `campus_index`, `campus_data`, `admin_auth`, `active_disaster`, `obstacles`, `sos_reports`, `squads`, `safe_spot_verifications`, and `cors_telemetry`.
+* **Verified Multi-School Live Onboarding:** Onboarded and published **Accord School (Tirupati)** end-to-end via Overpass Turbo GeoJSON to `admin.html` to Firebase, syncing immediately to both the web app and Android APK alongside **SVU College of Engineering** and **IIT Tirupati** with zero code changes or redeployment.
+
+---
 
 ## 🏗️ System Architecture
 
-```
-┌───────────────────────────┐        ┌───────────────────────────────────┐
-│   Survey of India CORS    │        │   Admin Console (admin.html)      │
-│   (IVRS Mountpoint / RTK) │        │   • Register/Login (SHA-256)      │
-└─────────────┬─────────────┘        │   • Upload/Edit School GeoJSON    │
-              │ RTCM3 (cors-bridge)  │   • Gemini AI Safe-Spot Finder    │
-              ▼                      └─────────────────┬─────────────────┘
-┌───────────────────────────┐                          │ /api/ai-spots
-│   Student App (Android    │◄──── Realtime Sync ─────►│ (Vercel Proxy)
-│   APK / Expo WebView)     │                          ▼
-│   • 3-Tier Adaptive GNSS  │        ┌───────────────────────────────────┐
-│   • Uncertainty-Aware A*  │◄──────►│   Firebase Realtime Database      │
-│   • Nearest-5 Safe Spots  │        │   • campus_index / campus_data    │
-│   • Offline Guide & Cache │        │   • active_disaster / obstacles   │
-│   • Squad & Medical SOS   │        │   • sos_reports / squads          │
-└───────────────────────────┘        │   • safe_spot_verifications       │
-                                     └─────────────────▲─────────────────┘
-                                                       │ Live Triggers &
-                                     ┌─────────────────┴─────────────────┐
-                                     │   Demo Console (demo_command.html)│
-                                     │   • Instant Disaster Broadcast    │
-                                     │   • Click-to-Drop Roadblocks      │
-                                     └───────────────────────────────────┘
+```text
+┌────────────────────────────────────┐      ┌─────────────────────────────────────┐
+│   Survey of India CORS (Region 3)  │      │   Admin Console (admin.html)        │
+│   IVRS Mountpoint • RTCM3 Stream   │      │   • Admin Register/Login (SHA-256)  │
+└─────────────────┬──────────────────┘      │   • Overpass GeoJSON Map Upload     │
+                  │ NTRIP / RTCM3           │   • Gemini AI Safe-Spot Finder      │
+                  ▼                         │   • Live Multi-Campus Publishing    │
+┌────────────────────────────────────┐      └──────────────────┬──────────────────┘
+│   Oracle Cloud VM (cors-bridge)    │                         │ /api/ai-spots
+│   Node.js + PM2 + pm2-logrotate    │                         │ (Vercel Proxy)
+│   Live Telemetry -> cors_telemetry │                         ▼
+└─────────────────┬──────────────────┘      ┌─────────────────────────────────────┐
+                  │ Realtime Sync           │   Firebase Realtime Database        │
+                  ▼                         │   (Path-Scoped Security Rules)      │
+┌────────────────────────────────────┐      │   • campus_index / campus_data      │
+│   Student App (v1.0.1 Android APK  │◄────►│   • active_disaster / obstacles     │
+│   & Vercel Web App • 1 Hz GNSS)    │      │   • sos_reports / squads            │
+│   • 3-Tier Adaptive GNSS Engine    │      │   • safe_spot_verifications         │
+│   • Uncertainty-Aware A* Routing   │      │   • cors_telemetry / admin_auth     │
+│   • Nearest-5 Safe Spots & Replay  │      └──────────────────▲──────────────────┘
+│   • Offline Cache & Survival Guide │                         │ Live Triggers &
+│   • Squad Locator & Medical SOS    │      ┌──────────────────┴──────────────────┐
+└────────────────────────────────────┘      │   Demo Console (demo_command.html)  │
+                                            │   • Instant Disaster Broadcast      │
+                                            │   • Click-to-Drop Roadblocks        │
+                                            └─────────────────────────────────────┘
 ```
 
-## ✨ Key Features
+---
 
-* **All-Condition 3-Tier Positioning & Uncertainty-Aware A\* Routing:** Adapts seamlessly across **RTK + ADR**, **No-ADR SoI CORS DGNSS**, and **Standard Standalone GPS** by dynamically scaling hazard exclusion buffers ($2.5 \times \sigma_h$), movement jitter filters, and reported hazard radii.
-* **AI Safe-Spot Finder (Gemini + Spatial AI Fallback):** Automatically analyzes uploaded school/campus GeoJSON layers via a server-side Gemini proxy (`/api/ai-spots`) to identify and classify optimal assembly zones (open grounds for earthquakes/fire; multi-story reinforced buildings for floods/tsunamis) with human-readable safety rationales.
-* **Orthometric Elevation ($H$) for Flood & Tsunami Safety:** Converts ellipsoidal altitude ($h$) to Mean Sea Level orthometric height using the local EGM2008 geoid undulation ($H = h - N$) and transmits elevation $H$ with every Medical SOS alert.
-* **Nearest-5 Dynamic Safe Spots:** Ranks disaster-appropriate assembly zones in real time as the student moves, keeping the map clutter-free while A\* evaluates the full campus network behind the scenes.
-* **Offline-First Resilience:** Local vector road networks (`svu.json` + cached Firebase campuses), client-side A\* routing, an offline Disaster Survival Guide (Earthquake, Flood, Tsunami, Fire), and automatic offline write-queuing for SOS and hazard reports.
-* **Native Mobile Experience:** Compiled Android APK with native Android Text-to-Speech voice cues (`expo-speech`), haptic alert patterns, gyro/compass torch beam, and two-finger map rotation.
-* **Friends Squad Locator & Shared SOS:** 6-character Squad rooms allow students to share live map pins, route to friends, fit all squad members on screen, and receive instant audio/haptic alerts if a squad member triggers Medical SOS.
+## ✨ Core Capabilities
+
+* **All-Condition 3-Tier Adaptive Positioning:** Automatically scales A\* hazard exclusion buffers, GPS movement jitter filters, and reported hazard radii across **Tier 1 (`RTK_ADR`)**, **Tier 2 (`DGNSS_CORS`, No-ADR)**, and **Tier 3 (`STD_GPS`)** based on live horizontal uncertainty ($\sigma_h$).
+* **AI Safe-Spot Finder (Gemini + Spatial AI Fallback):** Analyzes uploaded OpenStreetMap school GeoJSON files via a server-side Vercel proxy (`/api/ai-spots`) to identify optimal assembly zones—open grounds for earthquakes/fires and reinforced elevated structures for floods/tsunamis—with plain-language safety rationales (`aiReason`) and deterministic offline fallback.
+* **Orthometric Elevation ($H$) for Flood & Tsunami Refuge:** Converts GNSS ellipsoidal altitude ($h$) to Mean Sea Level orthometric height using the local EGM2008 geoid undulation ($H = h - N$) and attaches $H$ to every Medical SOS beacon.
+* **Nearest-5 Dynamic Safe Spots:** Ranks disaster-appropriate assembly zones continuously as the user moves, keeping the mobile viewport clear while A\* evaluates the full campus road graph underneath.
+* **Offline-First Evacuation Resilience:** Caches published campus vector road networks (`svu.json` plus synced Firebase campuses), runs A\* routing client-side, bundles an offline Survival Guide (Earthquake, Flood, Tsunami, Fire), and queues SOS/hazard writes when cellular networks drop.
+* **Native Mobile Guidance (`v1.0.1` APK):** Uses native Android Text-to-Speech voice turn cues (`expo-speech`), haptic alert patterns, compass/gyro heading beam, 1 Hz GPS tracking, and two-finger map rotation.
+* **Opt-In Friends Squad & Medical SOS:** Private 6-character Squad rooms let students view live friend locations, route to squadmates, frame all members on screen, and receive audio/haptic alerts if any member triggers Medical SOS.
 * **Dedicated Admin & Live Demo Consoles:**
-  * `disaster-evac/public/admin.html`: Protected by Admin Register/Login; lets school administrators upload any OpenStreetMap GeoJSON, auto-detect safe zones via AI, edit existing published maps without re-uploading, and monitor incoming SOS alerts.
-  * `admin-console/demo_command.html`: Standalone live-demonstration console for triggering disasters, dropping custom-radius roadblocks with cursor preview, and tracking student Squads in real time.
+  * `public/admin.html`: SHA-256 authenticated console to upload Overpass Turbo GeoJSON files, run AI safe-spot detection, fine-tune pins, edit published campuses in place, and monitor live SOS reports.
+  * `admin-console/demo_command.html`: Live judge-demo controller to broadcast disasters, drop custom-radius roadblocks with live cursor preview, and monitor Squad movement.
 
-## 📡 Hardware Reality & All-Condition 3-Tier Adaptive Positioning Formula
+---
 
-### The Core Limitation: Most School Smartphones Lack ADR
+## 📡 3-Tier Adaptive Positioning & Uncertainty-Aware A\* Formulation
 
-Centimeter-level RTK requires carrier-phase **Accumulated Delta Range (ADR)** measurements, which are unsupported or duty-cycled on most budget and mid-range Android smartphones used in schools. Furthermore, cellular links to NTRIP CORS casters can drop during major disasters. A rigid RTK-only system would fail for the majority of real evacuees.
+### Why a Single-Mode RTK App Fails in Real Schools
 
-### Our Solution: Continuous 3-Tier Uncertainty-Aware Formulation
-
-Rather than failing without ADR, **Disaster Evac** inspects the live horizontal accuracy $\sigma_h$ (in meters) and adapts its A\* hazard clearance buffer $B(\sigma_h)$, GPS movement jitter filter $\tau_{\text{move}}$, and crowdsourced hazard radius $R_{\text{rep}}$ across three operating tiers with no abrupt cliff jumps:
+Centimeter-level RTK requires carrier-phase **Accumulated Delta Range (ADR)** measurements, which many budget and mid-range student smartphones lack or duty-cycle. In addition, cellular links to NTRIP casters can degrade during major disasters. **Disaster Evac** handles every hardware tier continuously using live horizontal accuracy $\sigma_h$ (meters):
 
 | Operating Tier | Hardware & Signal Condition | Live Trigger | A\* Hazard Buffer $B(\sigma_h)$ | Jitter Filter $\tau_{\text{move}}$ | Reported Hazard Radius $R_{\text{rep}}$ |
-| ----- | ----- | ----- | ----- | ----- | ----- |
-| **Tier 1: `RTK_ADR`** | External RTK rover or ADR-capable dual-frequency phone + SoI CORS | $\sigma_h \le 0.5\text{ m}$ | $\max(1.2,\; 2.5\,\sigma_h)$ | $0.25\text{ m}$ | $\operatorname{round}(8 + B(\sigma_h))$ |
-| **Tier 2: `DGNSS_CORS` (No-ADR)** | Standard raw-GNSS phone without ADR + SoI IVRS DGNSS & RTS smoothing | $0.5\text{ m} \lt \sigma_h \le 2.5\text{ m}$ | $\min\!\big(B_{\text{raw}},\; \max(1.5,\; 2.5\,\sigma_h)\big)$ *(SVU mean: $1.82\text{ m}$)* | $0.60\text{ m}$ | $\operatorname{round}(8 + B(\sigma_h))$ |
-| **Tier 3: `STD_GPS` (Offline / Basic)** | Basic phone without raw GNSS/CORS, indoor multipath, or caster offline | $\sigma_h \gt 2.5\text{ m}$ | $B_{\text{raw}} = \min\!\big(10,\; \max(4.5,\; 2.5\,\sigma_{\text{raw}})\big) = 6.35\text{ m}$ | $3.00\text{ m}$ | $\min\!\big(28,\; \max(18,\; \operatorname{round}(14 + \sigma_h))\big)$ |
+|---|---|---|---|---|---|
+| **Tier 1: `RTK_ADR`** | Dual-frequency `L1+L5` ADR phone (e.g., Samsung S24) or external RTK rover + SoI CORS | $\sigma_h \le 0.5\text{ m}$ | $\max(1.2,\; 2.5\,\sigma_h)$ *(v1.0.1 calibrated S24 floor: $1.50\text{ m}$)* | $0.25\text{ m}$ | $\operatorname{round}(8 + B(\sigma_h))$ |
+| **Tier 2: `DGNSS_CORS` (No-ADR)** | Standard raw-GNSS phone without ADR + SoI `IVRS` DGNSS & RTS smoothing | $0.5\text{ m} \lt \sigma_h \le 2.5\text{ m}$ | $\min\!\big(B_{\text{raw}},\; \max(1.5,\; 2.5\,\sigma_h)\big)$ *(Dec 9 SVU mean: $1.82\text{ m}$)* | $0.60\text{ m}$ | $\operatorname{round}(8 + B(\sigma_h))$ |
+| **Tier 3: `STD_GPS` (Offline / Basic)** | Basic phone without raw GNSS/CORS, heavy multipath, or caster offline | $\sigma_h \gt 2.5\text{ m}$ | $B_{\text{raw}} = \min\!\big(10,\; \max(4.5,\; 2.5\,\sigma_{\text{raw}})\big) = 6.35\text{ m}$ | $3.00\text{ m}$ | $\min\!\big(28,\; \max(18,\; \operatorname{round}(14 + \sigma_h))\big)$ |
 
 ### Uncertainty-Aware A\* Edge Pruning
 
-Every hazard $o$ with base radius $R_{\text{base}}$ (default $18\text{ m}$) is expanded dynamically by the evacuee's positioning buffer:
+Each reported hazard $o$ with base radius $R_{\text{base}}$ (default $18\text{ m}$) expands dynamically by the evacuee's active positioning buffer:
 
 $$
 R_{\text{eff}} = R_{\text{base}} + B(\sigma_h)
 $$
 
-For every road edge $(p_c, p_n)$ with midpoint $p_{\text{mid}} = \frac{p_c + p_n}{2}$, A\* prunes the edge as impassable if:
+For each road edge $(p_c, p_n)$ with midpoint $p_{\text{mid}} = \frac{p_c + p_n}{2}$, A\* prunes the edge as impassable if:
 
 $$
 \min\!\big(d(p_c, o),\; d(p_{\text{mid}}, o),\; d(p_n, o)\big) \le R_{\text{eff}}
 $$
 
-* **Why $2.5\,\sigma_h$:** Under a 2D circular error distribution, scaling horizontal standard deviation by $\approx 2.45\text{--}2.5$ approximates a $95\%$ confidence containment envelope.
-* **Worked Comparison (15 m Debris Hazard Next to a 19 m School Corridor):**
-  * **Tier 1 (`RTK_ADR`, $\sigma_h = 0.20\text{ m}$):** $B = 1.20\text{ m} \implies R_{\text{eff}} = 16.20\text{ m}$ (corridor stays safely open).
-  * **Tier 2 (`DGNSS_CORS` No-ADR, $\sigma_h = 0.704\text{ m}$):** $B = 1.82\text{ m} \implies R_{\text{eff}} = 16.82\text{ m}$ (corridor stays safely open even without ADR hardware).
-  * **Tier 3 (`STD_GPS`, $\sigma_{\text{raw}} = 2.539\text{ m}$):** $B_{\text{raw}} = 6.35\text{ m} \implies R_{\text{eff}} = 21.35\text{ m}$ (A\* conservatively closes the narrow gap and detours around the block rather than risking GPS drift into debris).
+* **Statistical basis ($2.5\,\sigma_h$):** Under a 2D circular error model, scaling horizontal standard deviation by $\approx 2.45\text{--}2.5$ approximates a $95\%$ containment envelope.
+* **Worked Corridor Example ($15\text{ m}$ debris hazard beside a $19\text{ m}$ school walkway):**
+  * **Tier 1 (`RTK_ADR`, S24 calibrated):** $B = 1.50\text{ m} \implies R_{\text{eff}} = 16.50\text{ m}$ (safe walkway remains navigable).
+  * **Tier 2 (`DGNSS_CORS` No-ADR, $\sigma_h = 0.704\text{ m}$):** $B = 1.82\text{ m} \implies R_{\text{eff}} = 16.82\text{ m}$ (walkway remains navigable even on No-ADR phones).
+  * **Tier 3 (`STD_GPS`, $\sigma_{\text{raw}} = 2.539\text{ m}$):** $B_{\text{raw}} = 6.35\text{ m} \implies R_{\text{eff}} = 21.35\text{ m}$ (A\* conservatively closes the gap and detours around the block rather than risking GPS drift into debris).
 
 ### Geoid-Corrected Vertical Elevation
 
-For flood/tsunami vertical evacuation and Medical SOS floor identification, GNSS ellipsoidal altitude $h$ is converted to Mean Sea Level orthometric height $H$ using the local EGM2008 geoid undulation ($N_{\text{EGM2008}} = -90.03\text{ m}$ for Tirupati):
+For vertical flood/tsunami evacuation and Medical SOS floor context, ellipsoidal altitude $h$ is converted to Mean Sea Level orthometric height $H$ using Tirupati's local EGM2008 geoid undulation ($N_{\text{EGM2008}} = -90.03\text{ m}$):
 
 $$
 H = h - N_{\text{EGM2008}}
 $$
 
-## 🤖 AI Safe-Spot Classification Pipeline
+---
 
-When a school administrator uploads a campus GeoJSON file in `admin.html`, Disaster Evac runs a two-stage spatial + generative AI workflow:
+## 📊 Two-Tier Field Validation Results (SoI Region 3 `IVRS`)
 
-1. **Spatial Feature Extraction:** Parses OpenStreetMap polygons, buildings, and road graphs to extract candidate assembly zones (scoring area in $\text{m}^2$, building floor levels, emergency tags, and distance to the nearest routable road).
-2. **Gemini AI Classification (`/api/ai-spots`):** Sends compact candidate metadata to a server-side Google Gemini proxy, which selects the safest non-overlapping zones, assigns disaster suitability tags (`earthquake`, `fire`, `flood`, `tsunami`), and generates a concise justification (`aiReason`) displayed to students on the map.
-3. **Automatic Spatial AI Fallback:** If the cloud AI endpoint is unreachable or offline, a deterministic Spatial AI heuristic automatically ranks and classifies open grounds and elevated shelters so school onboarding never stalls.
+Both hardware tiers were field-tested against live **Survey of India Region 3 (`IVRS`)** reference corrections, with processed datasets committed in this repository:
 
-## 📊 Field Validation Results (SVU Campus IVRS Walk)
+| Metric | Raw Smartphone GPS Baseline | Dec 9, 2026 — Tier 2 DGNSS + RTS (No-ADR) | Dec 13, 2026 — Tier 1 Samsung S24 (`L1+L5` + ADR RTK-Kinematic) |
+|---|---|---|---|
+| **Correction Mode** | Standalone GNSS | L1 Code-Only DGNSS + RTS Smoothing | RTK-Kinematic (GSDC-Tuned, Dual-Freq + ADR) |
+| **Epochs Analyzed** | 163 epochs | 163 epochs | **367 / 367 epochs** (Fix / Float) |
+| **Stationary 25 s RMS Error** | $3.668\text{ m}$ | $1.373\text{ m}$ *(63% reduction)* | **$0.114\text{ m}$ ($11.4\text{ cm}$)** *(96.8% reduction)* |
+| **95% Horizontal Error (R95)** | Baseline | $2.382\text{ m}$ | **$0.238\text{ m}$ ($23.8\text{ cm}$)** *(96.0% reduction)* |
+| **Mean Horizontal SD ($\sigma_h$)** | $2.539\text{ m}$ | $0.704\text{ m}$ *(72% reduction)* | Sub-decimeter kinematic spread |
+| **A\* Routing Safety Buffer** | $6.35\text{ m}$ | $1.82\text{ m}$ | **$1.50\text{ m}$** *(calibrated buffer)* |
+| **Dataset in Repo** | `walk_summary_dec9_dgnss.json` | `walk_summary_dec9_dgnss.json` | `walk_summary.json` & `s24_walk/` |
 
-Evaluated using real smartphone GNSS observations processed against the **Survey of India CORS (`IVRS`)** mountpoint (`walk_summary.json`, 163 epochs):
+*Real-world smartphone GNSS accuracy varies with sky visibility, building multipath, and handset antenna quality; figures above reflect open-campus field walks under SoI Region 3 IVRS coverage.*
 
-| Metric | Raw Smartphone GPS | SoI IVRS (DGNSS + RTS, No-ADR) | Improvement |
-| ----- | ----- | ----- | ----- |
-| **Mean Horizontal SD ($\sigma_h$)** | $2.539\text{ m}$ | $0.704\text{ m}$ | **72% reduction** |
-| **Stationary 25s RMS Error** | $3.668\text{ m}$ | $1.373\text{ m}$ | **63% reduction** |
-| **Mean Correction Shift** | — | $4.189\text{ m}$ | True path alignment |
-| **A\* Hazard Buffer ($2.5 \times \sigma_h$)** | $6.35\text{ m}$ | $1.82\text{ m}$ | Preserves narrow escape lanes |
+*(Judges can inspect the field walk live inside the app by long-pressing the top telemetry bar to unlock Demo mode and tapping **▶ IVRS REPLAY**.)*
 
-*(Built-in **IVRS Replay** mode inside the app allows judges to replay all 163 epochs side-by-side on the live map by long-pressing the top telemetry bar to unlock Demo mode, then tapping **▶ IVRS REPLAY**.)*
+---
 
-## 🌐 Coordinate Reference Systems (CRS) & Interoperable Output Formats
+## 🤖 AI Safe-Spot Classification & Zero-Code School Onboarding
 
-| Data Layer / Output | Format | Coordinate Reference System (CRS) |
-| ----- | ----- | ----- |
-| Campus Road Networks & Safe Zones (`svu.json`, `iit tirupati.json`, `campus_paths.json`) | GeoJSON (`.geojson` / `.json`) | WGS84 (`EPSG:4326`) |
-| GNSS / SoI IVRS Field Validation (`walk_summary.json`) | Structured JSON / Tabular Metrics | WGS84 (`EPSG:4326`) + EGM2008 Vertical Datum ($H = h - N$) |
-| Mobile & Web Executables | Android `.apk` (EAS) & Web Bundle (Vercel) | Cross-platform Expo / React Native + Leaflet |
+Published live campuses currently include **SVU College of Engineering (Tirupati)**, **IIT Tirupati**, and **Accord School (Tirupati)**.
 
-## 🏫 Practical Applicability for Schools & Security
+Adding any new school takes under 2 minutes with no code changes:
 
-* **Zero-Code School Onboarding (< 2 Minutes):** Any school principal or safety officer can export their school grounds from Overpass Turbo, upload the `.geojson` in `admin.html`, let Gemini AI mark safe assembly points, drag pins to fine-tune, and publish—all student phones sync immediately.
-* **Security & Anti-Spam Safeguards:**
-  * `GEMINI_API_KEY` is isolated server-side in Vercel (`/api/ai-spots`) and never exposed in client bundles.
-  * Admin accounts use SHA-256 credential hashing with Confirm Password registration (`admin_auth/accounts`).
-  * Student-reported hazards automatically expire after **15 minutes** and support **1-tap Undo** to prevent accidental map clutter.
-  * Squad location sharing is strictly opt-in via private 6-character codes with a live pause toggle.
+1. **Export from Overpass Turbo:** Open [overpass-turbo.eu](https://overpass-turbo.eu/), frame the school campus and connecting roads, run a `{{bbox}}` query exporting `highway`, `building`, `amenity="school"`, and open-ground (`leisure` / `landuse`) features, and click **Export -> GeoJSON**.
+2. **Upload & Classify in `admin.html`:** Open `/admin.html`, click **New Map**, enter the school name and city, and upload the `.geojson` file. Spatial extraction scores open grounds and building attributes, then `/api/ai-spots` (Gemini API with deterministic Spatial AI fallback) selects non-overlapping safe zones tagged for `earthquake`, `fire`, `flood`, and `tsunami`.
+3. **Verify & Publish:** Fine-tune pins if needed and click **Publish**. Firebase writes compact road graphs and safe spots to `campus_data/{id}` and `campus_index/{id}`, syncing immediately to both web and Android clients.
 
-## 📁 Project Structure & Firebase Schema
+---
 
+## 🌐 Coordinate Reference Systems (CRS) & Interoperable Formats
+
+| Data Layer / Artifact | Format | Coordinate Reference System (CRS) |
+|---|---|---|
+| Campus Road Graphs & Safe Spots (`svu.json`, `iit tirupati.json`, `campus_paths.json`, Firebase campuses) | GeoJSON (`.geojson` / `.json`) | WGS84 (`EPSG:4326`) |
+| SoI IVRS Field Validation (`walk_summary.json`, `walk_summary_dec9_dgnss.json`, `s24_walk/`) | Structured JSON / Tabular Metrics | WGS84 (`EPSG:4326`) + EGM2008 Vertical Datum ($H = h - N$) |
+| Client Deliverables | Android `.apk` (`v1.0.1`) & Web Bundle | Expo / React Native + Leaflet |
+
+---
+
+## 🔐 Security, Privacy & Anti-Spam Architecture
+
+* **Server-Side Secret Isolation:** `GEMINI_API_KEY` is stored in Vercel server-side environment variables for `/api/ai-spots`, and SoI NTRIP credentials live strictly in local/Oracle Cloud VM `.env` files outside version control.
+* **Path-Scoped Firebase RTDB Rules:** Database access is scoped by node (`campus_index`, `campus_data`, `active_disaster`, `obstacles`, `sos_reports`, `squads`, `safe_spot_verifications`, `cors_telemetry`, `admin_auth`) rather than open Test Mode.
+* **Admin Authentication:** `admin.html` hashes admin credentials with SHA-256 and enforces confirm-password registration (`admin_auth/accounts`).
+* **Anti-Spam & Opt-In Privacy:** Student-reported obstacles auto-expire after **15 minutes** with **1-tap Undo**, and Squad location sharing requires an opt-in 6-character code with a live pause toggle.
+
+---
+
+## 📁 Repository Structure & Firebase Schema
+
+```text
+disaster-evac/
+├── assets/                       # Adaptive Android app icons & splash assets
+├── public/
+│   ├── api/                      # Vercel serverless proxy (/api/ai-spots for Gemini AI)
+│   └── admin.html                # Admin Login, GeoJSON Map Builder, AI Safe-Spot Editor & SOS Console
+├── s24_walk/                     # Dec 13 Samsung S24 L1+L5 ADR RTK-Kinematic validation dataset
+├── App.js                        # Core Expo React Native & Web app (1 Hz GNSS, A*, Replay, Squads, SOS)
+├── app.json                      # Expo & Android APK configuration (v1.0.1)
+├── campus_paths.json             # Campus routing pathway geometry (GeoJSON)
+├── eas.json                      # Expo EAS Android APK build profiles
+├── iit tirupati.json             # IIT Tirupati campus vector map (GeoJSON)
+├── index.js                      # Application entry point
+├── svu.json                      # Bundled offline SVU campus road graph (GeoJSON)
+├── vercel.json                   # Vercel web & serverless routing config
+├── walk_summary.json             # Active Dec 13 S24 RTK-Kinematic calibration summary (367 epochs)
+├── walk_summary_dec9_dgnss.json  # Archived Dec 9 No-ADR DGNSS + RTS baseline summary (163 epochs)
+├── package.json                  # Dependencies and scripts
+└── LICENSE                       # Project license
 ```
-src/
-├── admin-console/
-│   └── demo_command.html         # Standalone Live Demo Disaster Trigger & Obstacle Console
-├── cors-bridge/
-│   ├── index.js                  # SoI CORS NTRIP / RTCM3 telemetry bridge to Firebase
-│   └── package.json              # Bridge dependencies (uses local .env, gitignored)
-└── disaster-evac/
-    ├── assets/                   # Adaptive Android app icons & splash assets
-    ├── public/
-    │   ├── api/                  # Vercel serverless proxy (/api/ai-spots for Gemini AI)
-    │   └── admin.html            # Admin Register/Login, Map Builder, AI Safe-Spot Editor & SOS Console
-    ├── App.js                    # Main Expo React Native & Web evacuation application
-    ├── app.json                  # Expo & Android APK configuration (icons, permissions)
-    ├── campus_paths.json         # Campus routing pathway dataset (GeoJSON)
-    ├── eas.json                  # EAS Build cloud compilation profiles
-    ├── iit tirupati.json         # IIT Tirupati campus vector map (GeoJSON)
-    ├── index.js                  # Expo application entry point
-    ├── LICENSE                   # Project license
-    ├── package.json              # App dependencies & scripts
-    ├── svu.json                  # Bundled offline SVU campus vector road network (GeoJSON)
-    └── walk_summary.json         # Verified SoI IVRS vs. Raw GPS 163-epoch field walk dataset
-```
 
-*(Note: Local secrets such as `cors-bridge/.env` and `admin-console/firebase_key.json`, along with `node_modules/`, `dist/`, `.expo/`, and `.vercel/`, are excluded from version control via `.gitignore`.)*
+*(Companion services—`cors-bridge` running under PM2 on Oracle Cloud and `admin-console/demo_command.html`—connect to the same Firebase Realtime Database. Local secrets such as `.env` files, `node_modules/`, `dist/`, `.expo/`, and `.vercel/` are excluded via `.gitignore`.)*
 
 **Firebase Realtime Database Nodes:**
+* `campus_index/{id}` & `campus_data/{id}` — Published school metadata, compact GeoJSON road graphs, and verified AI safe spots (SVU, IIT Tirupati, Accord School).
+* `cors_telemetry` — Live Oracle Cloud SoI Region 3 `IVRS` stream health (`SoI IVRS LIVE • RTCM3`).
+* `active_disaster` — Active alert mode (`none`, `earthquake`, `flood`, `tsunami`, `fire`).
+* `obstacles/{id}` — Admin and student-reported roadblocks with radius, fix source, and 15-minute TTL.
+* `sos_reports/{id}` — Medical SOS beacons with coordinates, positioning tier, and orthometric elevation $H$.
+* `squads/{code}/members/{deviceId}` — Opt-in Squad member pins and shared SOS alerts.
+* `safe_spot_verifications/{campusId}/{spotKey}/{deviceId}` — On-site verification check-ins.
+* `admin_auth/accounts` — SHA-256 hashed administrator credentials.
 
-* `campus_index/{id}` & `campus_data/{id}` — Published school/campus metadata, compact GeoJSON roads, and AI safe spots.
-* `active_disaster` — Live disaster state (`none`, `earthquake`, `flood`, `tsunami`, `fire`).
-* `obstacles/{id}` — Admin and student-reported roadblocks with radius, precision source, and TTL.
-* `sos_reports/{id}` — Active Medical SOS beacons with coordinates, fix tier, and orthometric elevation $H$.
-* `squads/{code}/members/{deviceId}` — Opt-in live Squad member pins and shared SOS status.
-* `safe_spot_verifications/{campusId}/{spotKey}/{deviceId}` — On-site crowd verification check-ins.
-* `cors_telemetry` & `admin_auth/accounts` — Live SoI IVRS caster telemetry and hashed admin accounts.
+---
 
 ## 🚀 Installation, Configuration & Deployment
 
@@ -178,76 +211,67 @@ src/
 * [Node.js](https://nodejs.org/) (v18+ LTS recommended)
 * Global CLIs: `npm install -g eas-cli vercel`
 
-### 1. Clone & Install Dependencies
+### 1. Clone & Install
 
 ```bash
-git clone https://github.com/<YOUR_USERNAME>/<YOUR_REPO_NAME>.git
+git clone https://github.com/roughman-333/disaster-evac.git
 cd disaster-evac
 npm install
 ```
 
-*(Optional — to run the SoI CORS telemetry bridge locally:)*
+### 2. Environment Configuration
+
+* **Vercel Serverless Proxy (`/api/ai-spots`):** Configure `GEMINI_API_KEY` in Vercel Project Settings -> Environment Variables.
+* **Oracle Cloud CORS Bridge (`cors-bridge/.env`):** Set `CORS_HOST`, `CORS_PORT`, `CORS_MOUNTPOINT=IVRS`, `CORS_USERNAME`, `CORS_PASSWORD`, `FIREBASE_DB_URL`, `DEFAULT_LAT`, `DEFAULT_LNG`, and `PORT` locally on the VM and manage the process with `pm2 start index.js --name cors-bridge`.
+
+### 3. Run Locally
 
 ```bash
-cd ../cors-bridge
-npm install
-node index.js
-```
-
-### 2. Configuration
-
-* **Firebase Realtime Database:** Configured in `disaster-evac/App.js`, `disaster-evac/public/admin.html`, and `admin-console/demo_command.html`.
-* **Gemini AI Proxy (`disaster-evac/public/api/`):** Set your `GEMINI_API_KEY` as a server-side environment variable in your Vercel project settings (never committed to client code).
-* **CORS Bridge (`cors-bridge/.env`):** Store your Survey of India NTRIP caster credentials locally in `.env`.
-
-### 3. Run Locally (Web / Expo Go)
-
-```bash
-cd disaster-evac
 npx expo start
 ```
 
-* Press `w` to launch in a browser, or scan the QR code with Expo Go on Android.
+Press `w` to open the web build in your browser, or scan the QR code in Expo Go on Android.
 
-### 4. Export & Deploy Web App (Vercel)
+### 4. Deploy Web Bundle (Vercel)
 
 ```bash
-cd disaster-evac
 npx expo export --platform web
 vercel dist --prod
 ```
 
-*(Because the installed Android APK loads the live Vercel web bundle inside its WebView, web updates reach all installed phones immediately without rebuilding the APK.)*
+*(Because the installed Android APK loads the live Vercel bundle inside its WebView, web deployments reach installed devices immediately without requiring an APK reinstall.)*
 
 ### 5. Build Standalone Android APK (EAS Cloud)
 
 ```bash
-cd disaster-evac
 eas login
 eas build -p android --profile preview
 ```
 
-## 🧪 Judge & Demo Walkthrough
+---
 
-1. **Admin Onboarding (`admin.html`):** Open `/admin.html`, register an admin account (with confirm-password validation), sign in, and either load an existing published campus (**✏️ Edit**) or upload any school's Overpass Turbo `.geojson` to run **🤖 Run AI Finder** and publish safe spots.
-2. **Trigger Disaster & Dynamic Rerouting (`admin-console/demo_command.html`):** Open `demo_command.html` on a laptop, press **`1`** (Earthquake) to broadcast an alert to all phones, then press **`H`** to arm obstacle placement and click any road ahead of a student to force an immediate Uncertainty-Aware A\* reroute.
-3. **Verify CORS vs. Raw GPS Proof:** In the student app, long-press the top telemetry bar to reveal Demo controls and tap **▶ IVRS REPLAY** to watch the 163-epoch SVU Campus walk compare SoI IVRS DGNSS+RTS against raw smartphone GPS.
-4. **Test Squad & Medical SOS:** Create/join a 6-character Squad code under **👥 Squad** on two phones, tap **🗺️ Fit All on Map**, and trigger **🚨 SOS Medical** to see exact coordinates, fix tier, and orthometric elevation $H$ appear live on both the squad phones and the Admin Console.
+## 🧪 Judge & Live Demo Walkthrough
+
+1. **Confirm Live SoI CORS Stream:** Open https://disaster-evac-map.vercel.app/ (or the `v1.0.1` Android APK) and check the top bar for **`SoI IVRS LIVE • RTCM3`**, fed continuously from the Oracle Cloud `cors-bridge`.
+2. **Switch Between Published Campuses:** Toggle between **SVU College of Engineering**, **IIT Tirupati**, and **Accord School (Tirupati)** to confirm instant road-graph loading and A\* routing to open-ground assembly zones.
+3. **Zero-Code School Onboarding (`/admin.html`):** Sign into `/admin.html`, load an existing campus (**✏️ Edit**) or upload any Overpass Turbo `.geojson` file, click **🤖 Run AI Finder**, and publish to Firebase.
+4. **Live Disaster Broadcast & Dynamic Rerouting (`demo_command.html`):** Press **`1`** (Earthquake) to broadcast an emergency alert to connected phones, then press **`H`** and click a road ahead of the evacuee to trigger an immediate Uncertainty-Aware A\* reroute.
+5. **Inspect Field Validation Replay:** Long-press the top telemetry bar in the student app to unlock Demo controls and tap **▶ IVRS REPLAY** to visualize the validated SoI `IVRS` walk against raw GPS.
+6. **Verify Squad & Medical SOS:** Join a 6-character Squad code under **👥 Squad** on two phones, tap **🗺️ Fit All on Map**, and trigger **🚨 SOS Medical** to view live coordinates, positioning tier, and orthometric elevation $H$ across Squad devices and `admin.html`.
+
+---
 
 ## ⚠️ Limitations & Future Scope
 
-* **Smartphone GNSS Hardware Constraints:** Most consumer phones lack carrier-phase ADR; our 3-tier adaptive formula mitigates this safely, while external Bluetooth RTK rovers automatically unlock Tier 1 (`RTK_ADR`).
-* **NTRIP Caster Availability:** Live RTCM3 streaming depends on cellular/internet reachability to the SoI CORS caster; during outages, the app degrades gracefully to Tier 3 (`STD_GPS`) with local vector maps and an offline Survival Guide.
-* **Future Scope:** Multi-floor indoor 3D stair/corridor routing, BLE mesh peer-to-peer SOS relay during total cellular blackouts, and automated CAP/NDMA alert ingestion.
+* **Smartphone GNSS Variability:** Carrier-phase ADR availability and multipath rejection vary widely across consumer Android devices; the 3-tier adaptive buffer mitigates lower-grade hardware safely, while `L1+L5` ADR phones (validated on Samsung S24) and external Bluetooth RTK rovers unlock decimeter-level Tier 1 performance.
+* **Cellular Outages During Disasters:** Live RTCM3 streaming requires internet reachability to the SoI CORS caster; during outages, the app degrades gracefully to Tier 3 (`STD_GPS`) using locally cached campus vector maps and the offline Survival Guide.
+* **Future Scope:** Multi-floor 3D indoor stair/corridor routing, BLE mesh peer-to-peer SOS relay during total cellular blackouts, and automated NDMA/CAP early-warning ingestion.
 
-## 📚 Third-Party Datasets, Libraries & Declarations
+---
 
-* **GNSS / CORS Reference Data:** Survey of India (SoI) National CORS Network (`IVRS` mountpoint) & EGM2008 Geoid Model.
+## 📚 Third-Party Datasets, Libraries & Credits
+
+* **GNSS / CORS Reference Data:** Survey of India (SoI) National CORS Network (Region 3 `IVRS` mountpoint) & EGM2008 Geoid Model.
 * **Geospatial Vector Data:** OpenStreetMap contributors (exported via [Overpass Turbo](https://overpass-turbo.eu/) in GeoJSON format).
-* **AI & Cloud Services:**
-  * [Google Gemini API](https://ai.google.dev/) (via Vercel serverless proxy `/api/ai-spots`) for automated evacuation safe-spot classification and safety reasoning.
-  * [Firebase Realtime Database](https://firebase.google.com/) for real-time disaster alerts, hazard syncing, Squads, and multi-campus storage.
-  * [Vercel](https://vercel.com/) for web hosting and serverless API proxying.
-* **Core Frameworks & Libraries:**
-  * [Expo](https://expo.dev/) & [React Native](https://reactnative.dev/) (`expo-location`, `expo-speech`, `expo-av`, `expo-keep-awake`, `react-native-webview`).
-  * [Leaflet](https://leafletjs.com/), [React-Leaflet](https://react-leaflet.js.org/), OpenStreetMap tiles, and Esri World Imagery tiles.
+* **AI & Cloud Infrastructure:** [Google Gemini API](https://ai.google.dev/) (via Vercel `/api/ai-spots`), [Firebase Realtime Database](https://firebase.google.com/), [Vercel](https://vercel.com/), and [Oracle Cloud Infrastructure](https://www.oracle.com/cloud/) (PM2-managed `cors-bridge`).
+* **Core Frameworks:** [Expo](https://expo.dev/) & [React Native](https://reactnative.dev/) (`expo-location`, `expo-speech`, `expo-av`, `expo-keep-awake`, `react-native-webview`), [Leaflet](https://leafletjs.com/), [React-Leaflet](https://react-leaflet.js.org/), OpenStreetMap tiles, and Esri World Imagery tiles.
