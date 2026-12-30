@@ -14,7 +14,7 @@
 | **Admin Map & AI Safe-Spot Console** | https://disaster-evac-map.vercel.app/admin.html |
 | **Standalone Android APK (`v1.0.1` — Expo EAS)** | https://expo.dev/accounts/karthik333p/projects/disaster-evac/builds/f9daf8a2-5fa6-4d5b-9f5e-dbd69d332d56 |
 | **Demo Video, Technical Report & Backup APK (Google Drive)** | https://drive.google.com/drive/folders/1B3kofERmJ35eBxjsGpNk9fZP09FT0uKS?usp=drive_link |
-
+| **Live Disaster Trigger & Hazard Console** | https://disaster-evac-map.vercel.app/demo_command.html |
 ---
 
 ## 🆕 Key Upgrades in v1.0.1 (Dec 13, 2026)
@@ -24,7 +24,9 @@
 * **24/7 Cloud-Hosted SoI CORS Bridge:** Deployed `cors-bridge` to an always-on **Oracle Cloud Ubuntu VM** managed by **PM2** (with `pm2-logrotate`), streaming live SoI Region 3 `IVRS` RTCM3 corrections and syncing real-time `SoI IVRS LIVE • RTCM3` telemetry to Firebase without requiring a local laptop.
 * **Path-Scoped Production Firebase Security Rules:** Replaced temporary Test Mode access with scoped Realtime Database rules governing `campus_index`, `campus_data`, `admin_auth`, `active_disaster`, `obstacles`, `sos_reports`, `squads`, `safe_spot_verifications`, and `cors_telemetry`.
 * **Verified Multi-School Live Onboarding:** Onboarded and published **Accord School (Tirupati)** end-to-end via Overpass Turbo GeoJSON to `admin.html` to Firebase, syncing immediately to both the web app and Android APK alongside **SVU College of Engineering** and **IIT Tirupati** with zero code changes or redeployment.
+### 🎛️ Using the Live Demo Trigger & Hazard Console (`demo_command.html`)
 
+Open the live console at **https://disaster-evac-map.vercel.app/demo_command.html** (or `admin-console/demo_command.html` locally) and pick any published campus from the top dropdown to load its road network and safe spots. Broadcast emergencies to all connected student devices using the **Disaster Broadcast** buttons or hotkeys (**`1`** Earthquake, **`2`** Flash Flood, **`3`** Tsunami, **`4`** Fire, and **`0`** for **ALL CLEAR**). To test real-time Uncertainty-Aware A\* rerouting, choose an obstacle type and exclusion radius (`12m`–`60m` presets or slider), press **`H`** (or click **🎯 Drop Hazard**) to arm placement, and click any road to drop a roadblock—press **`Z`** (or **↩️ Undo Last**) to revert or click a hazard pin to remove it individually. Incoming student **Medical SOS** calls (with coordinates, fix tier, and orthometric elevation $H$) appear live in the triage panel to locate or resolve, and entering a 6-character **Squad Code** under **Live Squad Demo Overlay** lets you watch students reroute live on the map.
 ---
 
 ## 🏗️ System Architecture
