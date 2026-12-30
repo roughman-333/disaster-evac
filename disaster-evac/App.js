@@ -49,6 +49,7 @@ const OFFLINE_CACHE_KEY = 'disaster_evac_offline_cache_v1';
 const OFFLINE_QUEUE_KEY = 'disaster_evac_offline_queue_v1';
 const CAMPUS_INDEX_CACHE_KEY = 'disaster_evac_campus_index_v1';
 const CAMPUS_DATA_CACHE_PREFIX = 'disaster_evac_campus_data_';
+const LAST_CAMPUS_ID_KEY = 'disaster_evac_last_campus_id_v1';
 const SPOT_VERIFY_CACHE_PREFIX = 'disaster_evac_spot_verify_';
 const DEVICE_ID_KEY = 'disaster_evac_device_id_v1';
 const VOICE_PREF_KEY = 'disaster_evac_voice_pref_v1';
@@ -412,7 +413,7 @@ function MapTapPlacer({ enabled, onPick }) {
 
 const OPTIMAL_ZOOM = 17;
 
-function MapRecenter({ coords, isSimulating, recenterTrigger, campusSwitchKey, activeCampusCenter, onGtaFlash, focusTarget, fitBoundsRequest }) {
+function MapRecenter({ coords, isSimulating, hasLiveFix, recenterTrigger, campusSwitchKey, activeCampusCenter, onGtaFlash, focusTarget, fitBoundsRequest }) {
   const map = useMap();
   const hasCenteredRef = useRef(false);
   const isGtaAnimatingRef = useRef(false);
@@ -440,22 +441,23 @@ function MapRecenter({ coords, isSimulating, recenterTrigger, campusSwitchKey, a
   }, [isSimulating, campusSwitchKey]);
 
   useEffect(() => {
+    if (recenterTrigger > 0 && !isGtaAnimatingRef.current) {
+      hasCenteredRef.current = true;
+      map.flyTo(coords, OPTIMAL_ZOOM, { duration: 0.55 });
+    }
+  }, [recenterTrigger]);
+
+  useEffect(() => {
     const switchPending = campusSwitchKey !== handledSwitchKeyRef.current;
     if (hasCenteredRef.current || isGtaAnimatingRef.current || switchPending) return;
     if (isSimulating) {
       hasCenteredRef.current = true;
       map.setView(coords, OPTIMAL_ZOOM);
-    } else if (coords[0] !== DEFAULT_SVU_CENTER[0] || coords[1] !== DEFAULT_SVU_CENTER[1]) {
+    } else if (hasLiveFix) {
       hasCenteredRef.current = true;
-      map.setView(coords, OPTIMAL_ZOOM);
+      map.flyTo(coords, OPTIMAL_ZOOM, { duration: 0.55 });
     }
-  }, [coords, isSimulating, campusSwitchKey, map]);
-
-  useEffect(() => {
-    if (recenterTrigger > 0 && !isGtaAnimatingRef.current) {
-      map.flyTo(coords, OPTIMAL_ZOOM, { duration: 0.6 });
-    }
-  }, [recenterTrigger]);
+  }, [coords, isSimulating, hasLiveFix, campusSwitchKey, map]);
 
   // Fly smoothly to a specific Squad friend or SOS location
   useEffect(() => {
@@ -727,20 +729,36 @@ function getBearingDegrees(lat1, lon1, lat2, lon2) {
 }
 
 function buildGraph(geoJson) {
-  let graph = {};
+  const graph = {};
   if (!geoJson || !Array.isArray(geoJson.features)) return graph;
+  const addLine = (coords) => {
+    if (!Array.isArray(coords) || coords.length < 2) return;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const p1 = coords[i];
+      const p2 = coords[i + 1];
+      if (!Array.isArray(p1) || !Array.isArray(p2)) continue;
+      const lat1 = Number(p1[1]);
+      const lng1 = Number(p1[0]);
+      const lat2 = Number(p2[1]);
+      const lng2 = Number(p2[0]);
+      if (!Number.isFinite(lat1) || !Number.isFinite(lng1) || !Number.isFinite(lat2) || !Number.isFinite(lng2)) continue;
+      const id1 = `${lat1.toFixed(7)},${lng1.toFixed(7)}`;
+      const id2 = `${lat2.toFixed(7)},${lng2.toFixed(7)}`;
+      const dist = getDistanceInMeters(lat1, lng1, lat2, lng2);
+      if (id1 === id2 || dist < 0.05) continue;
+      if (!graph[id1]) graph[id1] = { coords: [lat1, lng1], edges: [] };
+      if (!graph[id2]) graph[id2] = { coords: [lat2, lng2], edges: [] };
+      graph[id1].edges.push({ to: id2, distance: dist });
+      graph[id2].edges.push({ to: id1, distance: dist });
+    }
+  };
   geoJson.features.forEach(feature => {
-    if (feature?.geometry?.type === 'LineString') {
-      let coords = feature.geometry.coordinates;
-      for (let i = 0; i < coords.length - 1; i++) {
-        let p1 = coords[i]; let p2 = coords[i + 1];
-        let id1 = `${p1[1]},${p1[0]}`; let id2 = `${p2[1]},${p2[0]}`;
-        if (!graph[id1]) graph[id1] = { coords: [p1[1], p1[0]], edges: [] };
-        if (!graph[id2]) graph[id2] = { coords: [p2[1], p2[0]], edges: [] };
-        let dist = getDistanceInMeters(p1[1], p1[0], p2[1], p2[0]);
-        graph[id1].edges.push({ to: id2, distance: dist });
-        graph[id2].edges.push({ to: id1, distance: dist });
-      }
+    const geom = feature?.geometry;
+    if (!geom) return;
+    if (geom.type === 'LineString') {
+      addLine(geom.coordinates);
+    } else if (geom.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
+      geom.coordinates.forEach(addLine);
     }
   });
   return graph;
@@ -756,7 +774,57 @@ function getNearestNode(graph, targetLat, targetLng) {
   return nearestId;
 }
 
-// Uncertainty-Aware A* Algorithm: expands each hazard radius by the evacuee's dynamic positioning buffer (2.5 * sd_h)
+// Perpendicular projection of a point onto a road segment (cos(lat)-scaled for metric accuracy)
+function projectOntoSegment(lat, lng, aLat, aLng, bLat, bLng) {
+  const cosLat = Math.cos(((aLat + bLat) * 0.5) * Math.PI / 180);
+  const ax = aLng * cosLat;
+  const ay = aLat;
+  const bx = bLng * cosLat;
+  const by = bLat;
+  const px = lng * cosLat;
+  const py = lat;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+  const projLat = aLat + t * (bLat - aLat);
+  const projLng = aLng + t * (bLng - aLng);
+  return {
+    coords: [projLat, projLng],
+    dist: getDistanceInMeters(lat, lng, projLat, projLng)
+  };
+}
+
+// Snap any off-road building/pin position straight onto the closest point along the road network
+function snapToRoadSegment(graph, targetLat, targetLng) {
+  let best = null;
+  const seen = new Set();
+  Object.keys(graph).forEach(u => {
+    const [aLat, aLng] = graph[u].coords;
+    graph[u].edges.forEach(edge => {
+      const v = edge.to;
+      const key = u < v ? `${u}|${v}` : `${v}|${u}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (!graph[v]) return;
+      const [bLat, bLng] = graph[v].coords;
+      const proj = projectOntoSegment(targetLat, targetLng, aLat, aLng, bLat, bLng);
+      if (!best || proj.dist < best.dist) {
+        best = {
+          coords: proj.coords,
+          dist: proj.dist,
+          u,
+          v,
+          distToU: getDistanceInMeters(proj.coords[0], proj.coords[1], aLat, aLng),
+          distToV: getDistanceInMeters(proj.coords[0], proj.coords[1], bLat, bLng)
+        };
+      }
+    });
+  });
+  return best;
+}
+
+// Uncertainty-Aware A* Algorithm: continuous point-to-segment hazard pruning with dynamic buffer (2.5 * sd_h)
 function calculateAStarRoute(graph, startId, goalId, activeDisaster, obstacles = [], userHazardBufferM = VERIFIED_CORS_BUFFER_M) {
   if (!graph[startId] || !graph[goalId]) return { path: [], cost: Infinity, riskPenalty: Infinity };
   let openSet = [startId];
@@ -792,19 +860,15 @@ function calculateAStarRoute(graph, startId, goalId, activeDisaster, obstacles =
     openSet = openSet.filter(node => node !== current);
     graph[current].edges.forEach(edge => {
       let neighbor = edge.to;
+      if (!graph[neighbor]) return;
       let [cLat, cLng] = graph[current].coords;
       let [nLat, nLng] = graph[neighbor].coords;
-      let midLat = (cLat + nLat) / 2;
-      let midLng = (cLng + nLng) / 2;
       let edgeRiskPenalty = 0;
       let isBlocked = false;
       for (const obs of obstacles) {
+        if (!obs || !Number.isFinite(Number(obs.lat)) || !Number.isFinite(Number(obs.lng))) continue;
         const effectiveRadius = (obs.radius || 18) + userHazardBufferM;
-        const dMin = Math.min(
-          getDistanceInMeters(nLat, nLng, obs.lat, obs.lng),
-          getDistanceInMeters(midLat, midLng, obs.lat, obs.lng),
-          getDistanceInMeters(cLat, cLng, obs.lat, obs.lng)
-        );
+        const dMin = projectOntoSegment(Number(obs.lat), Number(obs.lng), cLat, cLng, nLat, nLng).dist;
         if (dMin <= effectiveRadius) {
           isBlocked = true;
           break;
@@ -827,6 +891,70 @@ function calculateAStarRoute(graph, startId, goalId, activeDisaster, obstacles =
     });
   }
   return { path: [], cost: Infinity, riskPenalty: Infinity };
+}
+
+// Segment-snapped A*: exits straight from buildings onto the closest road edge and follows every road vertex/curve
+function calculateSnappedAStar(graph, originCoords, destCoords, activeDisaster, obstacles = [], userHazardBufferM = VERIFIED_CORS_BUFFER_M, precomputedStartSnap = null) {
+  if (!originCoords || !destCoords) return { path: [], cost: Infinity, riskPenalty: Infinity };
+  const startSnap = precomputedStartSnap || snapToRoadSegment(graph, originCoords[0], originCoords[1]);
+  const goalSnap = snapToRoadSegment(graph, destCoords[0], destCoords[1]);
+  if (!startSnap || !goalSnap) return { path: [], cost: Infinity, riskPenalty: Infinity };
+
+  const localGraph = { ...graph };
+  const cloneNode = (id) => {
+    if (localGraph[id] === graph[id]) {
+      localGraph[id] = { coords: graph[id].coords, edges: [...graph[id].edges] };
+    }
+  };
+
+  localGraph.__START__ = {
+    coords: startSnap.coords,
+    edges: [
+      { to: startSnap.u, distance: startSnap.distToU },
+      { to: startSnap.v, distance: startSnap.distToV }
+    ]
+  };
+  localGraph.__GOAL__ = { coords: goalSnap.coords, edges: [] };
+
+  [goalSnap.u, goalSnap.v].forEach(id => {
+    cloneNode(id);
+    const d = id === goalSnap.u ? goalSnap.distToU : goalSnap.distToV;
+    localGraph[id].edges.push({ to: '__GOAL__', distance: d });
+  });
+
+  const sameSegment =
+    (startSnap.u === goalSnap.u && startSnap.v === goalSnap.v) ||
+    (startSnap.u === goalSnap.v && startSnap.v === goalSnap.u);
+  if (sameSegment) {
+    localGraph.__START__.edges.push({
+      to: '__GOAL__',
+      distance: getDistanceInMeters(startSnap.coords[0], startSnap.coords[1], goalSnap.coords[0], goalSnap.coords[1])
+    });
+  }
+
+  const res = calculateAStarRoute(localGraph, '__START__', '__GOAL__', activeDisaster, obstacles, userHazardBufferM);
+  if (!res.path.length || res.cost === Infinity) return res;
+
+  const fullPath = [];
+  if (startSnap.dist > 1.5) fullPath.push(originCoords);
+  res.path.forEach(pt => {
+    const last = fullPath[fullPath.length - 1];
+    if (!last || getDistanceInMeters(last[0], last[1], pt[0], pt[1]) > 0.25) {
+      fullPath.push(pt);
+    }
+  });
+  if (goalSnap.dist > 1.5) {
+    const last = fullPath[fullPath.length - 1];
+    if (!last || getDistanceInMeters(last[0], last[1], destCoords[0], destCoords[1]) > 0.25) {
+      fullPath.push(destCoords);
+    }
+  }
+  return {
+    ...res,
+    path: fullPath,
+    cost: res.cost + startSnap.dist + goalSnap.dist,
+    goalSnapNode: goalSnap.distToU <= goalSnap.distToV ? goalSnap.u : goalSnap.v
+  };
 }
 function scoreSafeSpotAI(
   spot,
@@ -923,7 +1051,7 @@ function scoreSafeSpotAI(
   }
 
   const finalScore = Math.max(1, Math.min(100, sitePts + corsDatumPts + hazardClearancePts + routePts + crowdPts));
-  const evacPriority = Number((finalScore - (routeCost / 25)).toFixed(2));
+  const evacPriority = Number(((finalScore * 0.4) - (routeCost / 5)).toFixed(2));
   return {
     score: finalScore,
     evacPriority,
@@ -950,50 +1078,65 @@ function computeBestSafeRoute(
   corsControlPoints = CORS_CONTROL_POINTS
 ) {
   if (!originCoords || !disasterType || disasterType === 'none' || !Array.isArray(safeSpotsList) || safeSpotsList.length === 0) {
-    return { path: [], cost: Infinity, targetName: null, aiScore: 0, spotScores: {} };
+    return { path: [], cost: Infinity, targetName: null, aiScore: 0, spotScores: {}, lockedSpotBlocked: false };
   }
-  const startNode = getNearestNode(graph, originCoords[0], originCoords[1]);
-  if (!startNode) return { path: [], cost: Infinity, targetName: null, aiScore: 0, spotScores: {} };
-  const matchingSpots = safeSpotsList.filter(spot => Array.isArray(spot.idealFor) && spot.idealFor.includes(disasterType));
-  const validSpots = matchingSpots.length > 0 ? matchingSpots : safeSpotsList;
-  let bestRoute = [];
-  let bestWalkCost = Infinity;
-  let bestAiScore = -1;
-  let bestPriority = -Infinity;
-  let bestName = validSpots[0]?.name || null;
+  if (!graph || Object.keys(graph).length === 0) {
+    return { path: [], cost: Infinity, targetName: null, aiScore: 0, spotScores: {}, lockedSpotBlocked: false };
+  }
+  const cleanSpots = safeSpotsList.filter(
+    spot => spot && Array.isArray(spot.coords) && spot.coords.length >= 2 && Number.isFinite(Number(spot.coords[0])) && Number.isFinite(Number(spot.coords[1]))
+  );
+  if (cleanSpots.length === 0) {
+    return { path: [], cost: Infinity, targetName: null, aiScore: 0, spotScores: {}, lockedSpotBlocked: false };
+  }
+  const matchingSpots = cleanSpots.filter(spot => Array.isArray(spot.idealFor) && spot.idealFor.includes(disasterType));
+  const validSpots = matchingSpots.length > 0 ? matchingSpots : cleanSpots;
+
+  let bestAuto = { path: [], cost: Infinity, aiScore: -1, priority: -Infinity, name: validSpots[0]?.name || null };
+  let lockedCandidate = null;
   const spotScores = {};
+  const sharedStartSnap = snapToRoadSegment(graph, originCoords[0], originCoords[1]);
+
   validSpots.forEach((spot) => {
     const origIdx = Math.max(0, safeSpotsList.indexOf(spot));
-    const goalNode = getNearestNode(graph, spot.coords[0], spot.coords[1]);
-    const res = calculateAStarRoute(graph, startNode, goalNode, disasterType, obstacles, bufferM);
+    const res = calculateSnappedAStar(graph, originCoords, spot.coords, disasterType, obstacles, bufferM, sharedStartSnap);
+    const goalNode = res.goalSnapNode || getNearestNode(graph, spot.coords[0], spot.coords[1]);
     const spotKey = getSpotKey(spot.name, origIdx);
     const verifyCount = spotStatsMap?.[spotKey]?.count || 0;
     const aiMeta = scoreSafeSpotAI(
       spot, graph, goalNode, disasterType, obstacles, bufferM, verifyCount, res.cost, res.riskPenalty, baselineOrthoH, corsControlPoints
     );
     spotScores[spot.name] = { ...aiMeta, cost: res.cost };
-    if (lockedSpotName && spot.name !== lockedSpotName) return;
+
+    if (lockedSpotName && spot.name === lockedSpotName) {
+      lockedCandidate = { path: res.path, cost: res.cost, aiScore: aiMeta.score, name: spot.name };
+    }
     if (res.path.length > 0 && res.cost !== Infinity) {
-      const isBetter = aiMeta.evacPriority > bestPriority || (aiMeta.evacPriority === bestPriority && res.cost < bestWalkCost);
+      const isBetter = aiMeta.evacPriority > bestAuto.priority || (aiMeta.evacPriority === bestAuto.priority && res.cost < bestAuto.cost);
       if (isBetter) {
-        bestPriority = aiMeta.evacPriority;
-        bestAiScore = aiMeta.score;
-        bestWalkCost = res.cost;
-        bestRoute = res.path;
-        bestName = spot.name;
+        bestAuto = {
+          priority: aiMeta.evacPriority,
+          aiScore: aiMeta.score,
+          cost: res.cost,
+          path: res.path,
+          name: spot.name
+        };
       }
     }
   });
-  const target = validSpots.find(s => s.name === (lockedSpotName || bestName)) || safeSpotsList.find(s => s.name === (lockedSpotName || bestName));
-  if (bestRoute.length > 0 && target && bestWalkCost !== Infinity) {
-    bestRoute = [originCoords, ...bestRoute.slice(1), target.coords];
-  }
+
+  // If the student's manually locked spot gets cut off by obstacles, automatically fall back to an open safe spot
+  const useLocked = Boolean(lockedCandidate && lockedCandidate.path.length > 0 && lockedCandidate.cost !== Infinity);
+  const lockedSpotBlocked = Boolean(lockedSpotName && !useLocked && bestAuto.cost !== Infinity);
+  const chosen = useLocked ? lockedCandidate : bestAuto;
+
   return {
-    path: bestRoute,
-    cost: bestWalkCost,
-    targetName: target?.name || bestName,
-    aiScore: bestAiScore > 0 ? bestAiScore : 0,
-    spotScores
+    path: chosen.path,
+    cost: chosen.cost,
+    targetName: chosen.name,
+    aiScore: chosen.aiScore > 0 ? chosen.aiScore : 0,
+    spotScores,
+    lockedSpotBlocked
   };
 }
 
@@ -1185,16 +1328,54 @@ export default function App() {
   const cachedCampusIndex = useMemo(() => readStorage(CAMPUS_INDEX_CACHE_KEY, []), []);
   const savedSquad = useMemo(() => readStorage(SQUAD_PREF_KEY, {}), []);
 
+  // Synchronously restore the last visited campus from localStorage so offline launches never fall back unnecessarily
+  const initialCampus = useMemo(() => {
+    const fallback = {
+      id: BUNDLED_SVU_META.id,
+      name: 'SVU Campus',
+      geoJson: campusData,
+      safeSpots: DEFAULT_SVU_SPOTS,
+      center: DEFAULT_SVU_CENTER,
+      corsControlPoints: CORS_CONTROL_POINTS,
+      baselineOrthoH: CAMPUS_BASELINE_ORTHO_H
+    };
+    const savedId = readStorage(LAST_CAMPUS_ID_KEY, null);
+    if (!savedId || savedId === BUNDLED_SVU_META.id) return fallback;
+    const payload = readStorage(`${CAMPUS_DATA_CACHE_PREFIX}${savedId}`, null);
+    if (!payload || !payload.geojsonStr) return fallback;
+    try {
+      const parsedGeo = typeof payload.geojsonStr === 'string' ? JSON.parse(payload.geojsonStr) : payload.geojsonStr;
+      const parsedSpots = Array.isArray(payload.safeSpots) && payload.safeSpots.length > 0
+        ? payload.safeSpots
+        : DEFAULT_SVU_SPOTS;
+      const parsedCenter = Array.isArray(payload.center) && payload.center.length === 2
+        ? payload.center
+        : DEFAULT_SVU_CENTER;
+      return {
+        id: savedId,
+        name: payload.name || savedId,
+        geoJson: parsedGeo,
+        safeSpots: parsedSpots,
+        center: parsedCenter,
+        corsControlPoints: Array.isArray(payload.corsControlPoints) ? payload.corsControlPoints : [],
+        baselineOrthoH: Number.isFinite(Number(payload.baselineOrthoH)) ? Number(payload.baselineOrthoH) : CAMPUS_BASELINE_ORTHO_H
+      };
+    } catch (e) {
+      return fallback;
+    }
+  }, []);
+
   // Multi-Campus Dynamic Map State
   const [campusDirectory, setCampusDirectory] = useState(Array.isArray(cachedCampusIndex) ? cachedCampusIndex : []);
-  const [activeCampusId, setActiveCampusId] = useState(BUNDLED_SVU_META.id);
-  const [activeCampusName, setActiveCampusName] = useState('SVU Campus');
-  const [activeCampusGeoJson, setActiveCampusGeoJson] = useState(campusData);
-  const [activeSafeSpots, setActiveSafeSpots] = useState(DEFAULT_SVU_SPOTS);
-  const [activeCampusCenter, setActiveCampusCenter] = useState(DEFAULT_SVU_CENTER);
-  const [activeCorsControlPoints, setActiveCorsControlPoints] = useState(CORS_CONTROL_POINTS);
-  const [activeBaselineOrthoH, setActiveBaselineOrthoH] = useState(CAMPUS_BASELINE_ORTHO_H);
+  const [activeCampusId, setActiveCampusId] = useState(initialCampus.id);
+  const [activeCampusName, setActiveCampusName] = useState(initialCampus.name);
+  const [activeCampusGeoJson, setActiveCampusGeoJson] = useState(initialCampus.geoJson);
+  const [activeSafeSpots, setActiveSafeSpots] = useState(initialCampus.safeSpots);
+  const [activeCampusCenter, setActiveCampusCenter] = useState(initialCampus.center);
+  const [activeCorsControlPoints, setActiveCorsControlPoints] = useState(initialCampus.corsControlPoints);
+  const [activeBaselineOrthoH, setActiveBaselineOrthoH] = useState(initialCampus.baselineOrthoH);
   const [campusSwitchKey, setCampusSwitchKey] = useState(0);
+  const [geoJsonRevision, setGeoJsonRevision] = useState(0);
   const [isMapPickerOpen, setIsMapPickerOpen] = useState(false);
   const [mapSearchQuery, setMapSearchQuery] = useState('');
   const [isLoadingCampus, setIsLoadingCampus] = useState(false);
@@ -1202,7 +1383,7 @@ export default function App() {
   const [focusTarget, setFocusTarget] = useState({ coords: null, zoom: 18, trigger: 0 });
   const [fitBoundsRequest, setFitBoundsRequest] = useState({ points: [], trigger: 0 });
   const userPickedBundledRef = useRef(false);
-  const activeCampusIdRef = useRef(BUNDLED_SVU_META.id);
+  const activeCampusIdRef = useRef(initialCampus.id);
 
   // Upgrade 2: Survival Guide, Voice Cues, Live Notifications
   const [isGuideOpen, setIsGuideOpen] = useState(false);
@@ -1229,7 +1410,7 @@ export default function App() {
 
   // Crowd Safe-Spot Verifications (progressive light green -> dark green)
   const [spotVerifications, setSpotVerifications] = useState(() =>
-    readStorage(`${SPOT_VERIFY_CACHE_PREFIX}${BUNDLED_SVU_META.id}`, {})
+    readStorage(`${SPOT_VERIFY_CACHE_PREFIX}${initialCampus.id}`, {})
   );
 
   const [activeDisaster, setActiveDisaster] = useState(cachedState.activeDisaster || 'none');
@@ -1238,15 +1419,17 @@ export default function App() {
   const [selectedSpotName, setSelectedSpotName] = useState(null);
   const [isSafeSpotsOpen, setIsSafeSpotsOpen] = useState(false);
   const safeSpotsSlideAnim = useRef(new Animated.Value(0)).current;
-  const [autoSpotName, setAutoSpotName] = useState('Cricket Ground');
+  const [autoSpotName, setAutoSpotName] = useState(initialCampus.safeSpots[0]?.name || 'Cricket Ground');
   const [aiSpotScores, setAiSpotScores] = useState({});
   const [totalDistance, setTotalDistance] = useState(0);
   const [hasArrived, setHasArrived] = useState(false);
   const [isDeadlocked, setIsDeadlocked] = useState(false);
   const [isRecalculating, setIsRecalculating] = useState(false);
 
-  const [userLocation, setUserLocation] = useState(DEFAULT_SVU_CENTER);
+  const [userLocation, setUserLocation] = useState(initialCampus.center);
   const [gpsAccuracy, setGpsAccuracy] = useState(null);
+  const [hasLiveFix, setHasLiveFix] = useState(false);
+  const latestLiveFixRef = useRef(null);
   const [navMode, setNavMode] = useState('gps'); // 'gps' | 'sim' | 'cors'
   const [ellipsoidalAlt, setEllipsoidalAlt] = useState(66.37); // Tirupati ellipsoidal h (H = h - N ≈ 156.4m MSL)
   const [recenterTrigger, setRecenterTrigger] = useState(0);
@@ -1274,6 +1457,7 @@ export default function App() {
   const webViewRef = useRef(null);
   const [webViewError, setWebViewError] = useState(false);
   const [webViewReady, setWebViewReady] = useState(false);
+  const [offlineCacheFallback, setOfflineCacheFallback] = useState(false);
   const [showOpeningSplash, setShowOpeningSplash] = useState(() => {
     if (Platform.OS !== 'web') return true;
     // Inside the native APK WebView, the native wrapper already plays the opening splash once
@@ -1290,6 +1474,7 @@ export default function App() {
   const lastDemoToggleRef = useRef(0);
   const gtaFlashTimerRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const recalcTimerRef = useRef(null);
   const lastSpokenRef = useRef({ text: '', at: 0 });
   const prevHazardSpokenRef = useRef({ type: 'none', at: 0 });
   const prevArrivedRef = useRef(false);
@@ -1441,14 +1626,21 @@ export default function App() {
     }
   }, [isEmergency, isFieldReplayOpen, safeSpotsSlideAnim]);
 
-  // Auto-filter expired user-reported hazards AND ignore legacy stuck user_reported items without expiresAt
+  // Auto-filter expired user-reported hazards with reference stability (stops 10s A* stutter)
+  const prevActiveObstaclesRef = useRef([]);
   const activeObstacles = useMemo(() => {
-    return obstacles.filter(obs => {
+    const next = obstacles.filter(obs => {
       if (!obs) return false;
       if (obs.type === 'user_reported' && !obs.expiresAt) return false;
       if (obs.expiresAt && obs.expiresAt <= nowTs) return false;
       return true;
     });
+    const prev = prevActiveObstaclesRef.current;
+    if (prev.length === next.length && prev.every((o, i) => o === next[i])) {
+      return prev;
+    }
+    prevActiveObstaclesRef.current = next;
+    return next;
   }, [obstacles, nowTs]);
 
   // Latest active hazard reported by THIS user (enables 1-tap Undo if clicked by mistake)
@@ -1458,21 +1650,30 @@ export default function App() {
     return mine.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
   }, [activeObstacles, deviceId]);
 
-  // Compute live verification counts for every safe spot on the active campus
+  // Compute live verification counts with reference stability
+  const prevSpotStatsRef = useRef({ sig: '', value: {} });
   const safeSpotStats = useMemo(() => {
     const stats = {};
+    const sigParts = [];
     activeSafeSpots.forEach((spot, idx) => {
       const key = getSpotKey(spot.name, idx);
       const bucket = spotVerifications?.[key] || {};
       const validEntries = Object.entries(bucket).filter(
         ([, val]) => val && (!val.expiresAt || val.expiresAt > nowTs)
       );
+      const verifiedByMe = validEntries.some(([uid]) => uid === deviceId);
       stats[key] = {
         count: validEntries.length,
         isVerified: validEntries.length > 0,
-        verifiedByMe: validEntries.some(([uid]) => uid === deviceId)
+        verifiedByMe
       };
+      sigParts.push(`${key}:${validEntries.length}:${verifiedByMe ? 1 : 0}`);
     });
+    const sig = sigParts.join('|');
+    if (sig === prevSpotStatsRef.current.sig) {
+      return prevSpotStatsRef.current.value;
+    }
+    prevSpotStatsRef.current = { sig, value: stats };
     return stats;
   }, [activeSafeSpots, spotVerifications, nowTs, deviceId]);
 
@@ -1561,29 +1762,26 @@ export default function App() {
     return squadFriends.find(f => f.id === trackedFriendId) || null;
   }, [trackedFriendId, squadFriends]);
 
-  // Compute live hazard-avoiding A* path to a selected friend (falls back to direct line if off-graph)
+  // Compute live hazard-avoiding road-snapped A* path to a selected friend (falls back to direct line if off-graph)
   const friendRouteResult = useMemo(() => {
     if (!trackedFriend || isFieldReplayOpen) return null;
     const friendCoords = [trackedFriend.lat, trackedFriend.lng];
     const directDist = getDistanceInMeters(userLocation[0], userLocation[1], friendCoords[0], friendCoords[1]);
-    if (START_NODE) {
-      const friendNode = getNearestNode(campusGraph, friendCoords[0], friendCoords[1]);
-      if (friendNode) {
-        const res = calculateAStarRoute(
-          campusGraph,
-          START_NODE,
-          friendNode,
-          activeDisaster || 'none',
-          activeObstacles,
-          userHazardBufferM
-        );
-        if (res.path.length > 0 && res.cost !== Infinity) {
-          return {
-            path: [userLocation, ...res.path.slice(1), friendCoords],
-            cost: res.cost,
-            isDirectFallback: false
-          };
-        }
+    if (Object.keys(campusGraph).length > 0) {
+      const res = calculateSnappedAStar(
+        campusGraph,
+        userLocation,
+        friendCoords,
+        activeDisaster || 'none',
+        activeObstacles,
+        userHazardBufferM
+      );
+      if (res.path.length > 0 && res.cost !== Infinity) {
+        return {
+          path: res.path,
+          cost: res.cost,
+          isDirectFallback: false
+        };
       }
     }
     return {
@@ -1591,7 +1789,7 @@ export default function App() {
       cost: directDist,
       isDirectFallback: true
     };
-  }, [trackedFriend, isFieldReplayOpen, START_NODE, campusGraph, userLocation, activeDisaster, activeObstacles, userHazardBufferM]);
+  }, [trackedFriend, isFieldReplayOpen, campusGraph, userLocation, activeDisaster, activeObstacles, userHazardBufferM]);
 
   // Persist Squad preferences locally
   useEffect(() => {
@@ -1646,8 +1844,11 @@ export default function App() {
       const swapFn = () => {
         try {
           const parsedGeo = typeof geoOrStr === 'string' ? JSON.parse(geoOrStr) : geoOrStr;
+          activeCampusIdRef.current = campusId;
+          writeStorage(LAST_CAMPUS_ID_KEY, campusId);
           setActiveCampusId(campusId);
           setActiveCampusGeoJson(parsedGeo);
+          setGeoJsonRevision(prev => prev + 1);
           setActiveSafeSpots(parsedSpots);
           setActiveCorsControlPoints(Array.isArray(corsCps) ? corsCps : []);
           setActiveBaselineOrthoH(Number.isFinite(Number(baseOrthoH)) ? Number(baseOrthoH) : CAMPUS_BASELINE_ORTHO_H);
@@ -1656,7 +1857,7 @@ export default function App() {
             if (navModeRef.current === 'gps') {
               navModeRef.current = 'sim';
               setNavMode('sim');
-              setGpsAccuracy(12.4);
+              setGpsAccuracy(VERIFIED_RAW_SD_M);
             }
             setUserLocation(newCenter);
           }
@@ -1896,9 +2097,18 @@ export default function App() {
     window.addEventListener('offline', handleOffline);
     if (navigator.onLine) flushOfflineQueue();
 
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (gtaFlashTimerRef.current) clearTimeout(gtaFlashTimerRef.current);
+      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+      if (recalcTimerRef.current) clearTimeout(recalcTimerRef.current);
+      if (window.__campusSwapTimer) clearTimeout(window.__campusSwapTimer);
     };
   }, []);
 
@@ -2252,16 +2462,48 @@ export default function App() {
       setEllipsoidalAlt(66.37);
       notifyUser(`📡 Test: SoI ${VERIFIED_MODE_LABEL}`, `Same pin tightened to ±${VERIFIED_CORS_SD_M.toFixed(2)}m SD (±${VERIFIED_CORS_BUFFER_M}m A* buffer) - tap map to test corridors.`, 'info');
     } else {
-      hasRealFixRef.current = false;
-      setGpsAccuracy(null);
+      const cached = (typeof window !== 'undefined' && window.__pendingNativeGps) || latestLiveFixRef.current;
       let restoredIsCors = false;
-      if (typeof window !== 'undefined' && window.__pendingNativeGps) {
-        const g = window.__pendingNativeGps;
-        setUserLocation([g.latitude, g.longitude]);
-        setGpsAccuracy(g.accuracy ?? null);
-        if (typeof g.accuracy === 'number' && g.accuracy <= 2.5) restoredIsCors = true;
-        if (g.altitude != null) setEllipsoidalAlt(g.altitude);
+      if (cached && Number.isFinite(cached.latitude) && Number.isFinite(cached.longitude)) {
+        setUserLocation([cached.latitude, cached.longitude]);
+        setGpsAccuracy(cached.accuracy ?? null);
+        if (typeof cached.accuracy === 'number' && cached.accuracy <= 2.5) restoredIsCors = true;
+        if (cached.altitude != null) setEllipsoidalAlt(cached.altitude);
         hasRealFixRef.current = true;
+        setHasLiveFix(true);
+        setRecenterTrigger(prev => prev + 1);
+      } else {
+        hasRealFixRef.current = false;
+        setHasLiveFix(false);
+        setGpsAccuracy(null);
+        if (typeof window !== 'undefined' && window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+          try {
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'REQUEST_GPS' }));
+          } catch (e) {}
+        } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              const c = pos.coords;
+              latestLiveFixRef.current = {
+                latitude: c.latitude,
+                longitude: c.longitude,
+                accuracy: c.accuracy,
+                heading: c.heading,
+                altitude: c.altitude
+              };
+              if (navModeRef.current === 'gps') {
+                setUserLocation([c.latitude, c.longitude]);
+                setGpsAccuracy(c.accuracy ?? null);
+                if (c.altitude != null) setEllipsoidalAlt(c.altitude);
+                hasRealFixRef.current = true;
+                setHasLiveFix(true);
+                setRecenterTrigger(prev => prev + 1);
+              }
+            },
+            () => {},
+            { enableHighAccuracy: false, maximumAge: 60000, timeout: 3500 }
+          );
+        }
       }
       notifyUser('🛰️ Live GNSS Active', 'Tracking live OS location (auto-switches to RTK/CORS if fed via Mock Location).', restoredIsCors ? 'info' : 'safe');
     }
@@ -2272,7 +2514,7 @@ export default function App() {
     if (navModeRef.current === 'gps') {
       navModeRef.current = 'sim';
       setNavMode('sim');
-      setGpsAccuracy(12.4);
+      setGpsAccuracy(VERIFIED_RAW_SD_M);
     }
     applySmoothHeading(newHeading);
     setUserLocation(prev => {
@@ -2414,8 +2656,8 @@ export default function App() {
         if (status !== 'granted' || !isMounted) return;
 
         try {
-          const last = await Location.getLastKnownPositionAsync({ maxAge: 15000, requiredAccuracy: 35 });
-          if (last && isMounted && (!last.coords.accuracy || last.coords.accuracy <= 35)) {
+          const last = await Location.getLastKnownPositionAsync({ maxAge: 300000, requiredAccuracy: 150 });
+          if (last && isMounted && (!last.coords.accuracy || last.coords.accuracy <= 150)) {
             pushGpsToWeb({
               latitude: last.coords.latitude,
               longitude: last.coords.longitude,
@@ -2480,23 +2722,28 @@ export default function App() {
 
     let bestAccuracySeen = Infinity;
     const applyGpsFix = (latitude, longitude, accuracy, h, alt) => {
-      if (navModeRef.current !== 'gps') return;
       const accVal = typeof accuracy === 'number' && !Number.isNaN(accuracy) ? accuracy : null;
+      latestLiveFixRef.current = { latitude, longitude, accuracy: accVal, heading: h, altitude: alt };
+      if (navModeRef.current !== 'gps') return;
       if (hasRealFixRef.current && accVal !== null && accVal > 45 && bestAccuracySeen <= 30) return;
       if (accVal !== null && accVal < bestAccuracySeen) bestAccuracySeen = accVal;
 
       setGpsAccuracy(accVal);
       if (alt != null) setEllipsoidalAlt(alt);
-      setUserLocation((prev) => {
-        if (!hasRealFixRef.current) {
-          hasRealFixRef.current = true;
+
+      if (!hasRealFixRef.current) {
+        hasRealFixRef.current = true;
+        setHasLiveFix(true);
+        setUserLocation([latitude, longitude]);
+        setRecenterTrigger(prev => prev + 1);
+      } else {
+        setUserLocation((prev) => {
+          const moved = getDistanceInMeters(prev[0], prev[1], latitude, longitude);
+          const threshold = accVal && accVal <= 0.25 ? 0.1 : accVal && accVal <= 0.5 ? 0.2 : accVal && accVal <= 2.5 ? 0.6 : 2.5;
+          if (moved < threshold) return prev;
           return [latitude, longitude];
-        }
-        const moved = getDistanceInMeters(prev[0], prev[1], latitude, longitude);
-        const threshold = accVal && accVal <= 0.25 ? 0.1 : accVal && accVal <= 0.5 ? 0.2 : accVal && accVal <= 2.5 ? 0.6 : 2.5;
-        if (moved < threshold) return prev;
-        return [latitude, longitude];
-      });
+        });
+      }
 
       if (h != null && h >= 0 && window.__pendingNativeHeading == null) {
         applySmoothHeading(h);
@@ -2538,6 +2785,17 @@ export default function App() {
     }
 
     if (!isInsideMobileApp) {
+      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (!isMounted) return;
+            applyGpsFix(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, pos.coords.heading, pos.coords.altitude);
+          },
+          () => {},
+          { enableHighAccuracy: false, maximumAge: 60000, timeout: 3500 }
+        );
+      }
+
       (async () => {
         let { status } = await Location.requestForegroundPermissionsAsync();
         if (status !== 'granted' || !isMounted) return;
@@ -2575,7 +2833,7 @@ export default function App() {
       prevTargetSpokenRef.current = '';
       return;
     }
-    if (!START_NODE || isRecalculating) return;
+    if (Object.keys(campusGraph).length === 0) return;
 
     const best = computeBestSafeRoute(
       campusGraph,
@@ -2592,11 +2850,15 @@ export default function App() {
     setAiSpotScores(best.spotScores || {});
     setCurrentRoute(best.path);
     if (best.targetName) setAutoSpotName(best.targetName);
+    if (best.lockedSpotBlocked && best.targetName) {
+      setSelectedSpotName(null);
+      notifyUser('🔄 Auto-Rerouted', `Locked spot blocked — switched to ${best.targetName}.`, 'warn');
+    }
     setTotalDistance(best.cost);
     const deadlockedNow = best.cost === Infinity;
     setIsDeadlocked(deadlockedNow);
 
-    const activeTargetName = selectedSpotName || best.targetName;
+    const activeTargetName = best.lockedSpotBlocked ? best.targetName : (selectedSpotName || best.targetName);
     const activeTarget = activeSafeSpots.find(s => s.name === activeTargetName);
     let arrivedNow = false;
     if (activeTarget) {
@@ -2637,7 +2899,7 @@ export default function App() {
       prevDisasterRef.current = activeDisaster;
       speakCue(`${prefix} Head ${distMeters} meters ${dirWord} toward ${activeTarget.name}.`);
     }
-  }, [campusGraph, activeSafeSpots, START_NODE, activeDisaster, activeObstacles, selectedSpotName, userLocation, isRecalculating, userHazardBufferM, safeSpotStats, orthoHeight, activeBaselineOrthoH, activeCorsControlPoints]);
+  }, [campusGraph, activeSafeSpots, activeDisaster, activeObstacles, selectedSpotName, userLocation, userHazardBufferM, safeSpotStats, orthoHeight, activeBaselineOrthoH, activeCorsControlPoints]);
 
   // 5. Firebase Realtime Listeners (Alerts, Obstacles, CORS Telemetry, AND Multi-Campus Directory)
   useEffect(() => {
@@ -2654,6 +2916,15 @@ export default function App() {
       }
     });
 
+    const flashRecalculating = (ms = 420) => {
+      setIsRecalculating(true);
+      if (recalcTimerRef.current) clearTimeout(recalcTimerRef.current);
+      recalcTimerRef.current = setTimeout(() => {
+        setIsRecalculating(false);
+        recalcTimerRef.current = null;
+      }, ms);
+    };
+
     const unsubDisaster = onValue(ref(db, 'active_disaster'), async (snap) => {
       const raw = snap.val();
       const type = typeof raw === 'string' ? raw.trim().toLowerCase() : 'none';
@@ -2662,8 +2933,8 @@ export default function App() {
         setActiveDisaster(type);
         setGuideTab(type);
         setSelectedSpotName(null);
-        setIsRecalculating(true);
         if (isFreshAlert) {
+          flashRecalculating(550);
           triggerHaptic('disaster');
           const guide = DISASTER_GUIDES[type];
           notifyUser(
@@ -2672,14 +2943,13 @@ export default function App() {
             'danger',
             true
           );
+          try {
+            if (soundRef.current) await soundRef.current.unloadAsync();
+            const { sound: s } = await Audio.Sound.createAsync({ uri: 'https://actions.google.com/sounds/v1/alarms/beep_short.ogg' });
+            soundRef.current = s;
+            await s.playAsync();
+          } catch (e) {}
         }
-        try {
-          if (soundRef.current) await soundRef.current.unloadAsync();
-          const { sound: s } = await Audio.Sound.createAsync({ uri: 'https://actions.google.com/sounds/v1/alarms/beep_short.ogg' });
-          soundRef.current = s;
-          await s.playAsync();
-        } catch (e) {}
-        setTimeout(() => setIsRecalculating(false), 1500);
       } else {
         if (prevDisasterRef.current !== 'none') {
           notifyUser('✅ All Clear', 'Emergency alert has been lifted for this campus.', 'safe');
@@ -2690,16 +2960,17 @@ export default function App() {
       }
     });
 
+    let initialObsLoaded = false;
     const unsubObs = onValue(ref(db, 'obstacles'), (snap) => {
       const data = snap.val();
       const list = data
         ? Object.entries(data).map(([id, val]) => ({ ...val, _id: id }))
         : [];
       setObstacles(list);
-      if (list.length > 0) {
-        setIsRecalculating(true);
-        setTimeout(() => setIsRecalculating(false), 1200);
+      if (initialObsLoaded && list.length > 0) {
+        flashRecalculating(350);
       }
+      initialObsLoaded = true;
     });
 
     const unsubCors = onValue(ref(db, 'cors_telemetry'), (snap) => {
@@ -2741,14 +3012,18 @@ export default function App() {
             const newCenter = Array.isArray(payload.center) && payload.center.length === 2
               ? payload.center
               : (Array.isArray(preferred.center) ? preferred.center : DEFAULT_SVU_CENTER);
+            writeStorage(LAST_CAMPUS_ID_KEY, preferred.id);
             setActiveCampusName(payload.name || preferred.name || preferred.id);
             setActiveCampusGeoJson(parsedGeo);
+            setGeoJsonRevision(prev => prev + 1);
             setActiveSafeSpots(parsedSpots);
             setActiveCampusCenter(newCenter);
             setActiveCorsControlPoints(Array.isArray(payload.corsControlPoints) ? payload.corsControlPoints : []);
             setActiveBaselineOrthoH(Number.isFinite(Number(payload.baselineOrthoH)) ? Number(payload.baselineOrthoH) : CAMPUS_BASELINE_ORTHO_H);
             setAutoSpotName(parsedSpots[0]?.name || 'Safe Zone');
-            setCampusSwitchKey((k) => k + 1);
+            if (!hasRealFixRef.current && navModeRef.current === 'gps') {
+              setFocusTarget({ coords: newCenter, zoom: OPTIMAL_ZOOM, trigger: Date.now() });
+            }
           } catch (e) {}
         };
 
@@ -2807,7 +3082,9 @@ export default function App() {
             ? payload.safeSpots
             : DEFAULT_SVU_SPOTS;
           setActiveCampusGeoJson(parsedGeo);
+          setGeoJsonRevision(prev => prev + 1);
           setActiveSafeSpots(parsedSpots);
+          if (Array.isArray(payload.center) && payload.center.length === 2) setActiveCampusCenter(payload.center);
           setActiveCorsControlPoints(Array.isArray(payload.corsControlPoints) ? payload.corsControlPoints : []);
           if (Number.isFinite(Number(payload.baselineOrthoH))) setActiveBaselineOrthoH(Number(payload.baselineOrthoH));
           if (payload.name) setActiveCampusName(payload.name);
@@ -3171,15 +3448,28 @@ export default function App() {
               <Text style={{ color: MONKEY_SPLASH.cream, textAlign: 'center', marginBottom: 20 }}>
                 Waiting for network to load the cached evacuation map and SoI IVRS feed.
               </Text>
-              <TouchableOpacity
-                onPress={() => {
-                  setWebViewError(false);
-                  setWebViewReady(false);
-                }}
-                style={{ backgroundColor: MONKEY_SPLASH.gold, paddingHorizontal: 20, paddingVertical: 10, borderRadius: 8 }}
-              >
-                <Text style={{ color: '#111', fontWeight: '700' }}>Retry Connection</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    setOfflineCacheFallback(true);
+                    setWebViewError(false);
+                    setWebViewReady(false);
+                  }}
+                  style={{ backgroundColor: '#26282b', borderWidth: 1, borderColor: MONKEY_SPLASH.gold, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8 }}
+                >
+                  <Text style={{ color: MONKEY_SPLASH.gold, fontWeight: '700' }}>Open Cached Map</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => {
+                    setOfflineCacheFallback(false);
+                    setWebViewError(false);
+                    setWebViewReady(false);
+                  }}
+                  style={{ backgroundColor: MONKEY_SPLASH.gold, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8 }}
+                >
+                  <Text style={{ color: '#111', fontWeight: '700' }}>Retry Online</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           ) : (
             <WebView
@@ -3193,7 +3483,7 @@ export default function App() {
               setDisplayZoomControls={false}
               overScrollMode="never"
               cacheEnabled={true}
-              cacheMode="LOAD_DEFAULT"
+              cacheMode={offlineCacheFallback ? 'LOAD_CACHE_ELSE_NETWORK' : 'LOAD_DEFAULT'}
               onMessage={(event) => {
                 try {
                   const msg = JSON.parse(event.nativeEvent.data);
@@ -3204,10 +3494,22 @@ export default function App() {
                     Speech.speak(msg.text.trim(), { language: 'en-IN', rate: 1.03, pitch: 1.0 });
                   } else if (msg?.type === 'STOP_SPEAK') {
                     Speech.stop();
+                  } else if (msg?.type === 'REQUEST_GPS' && latestNativeGpsRef.current && webViewRef.current) {
+                    const payload = JSON.stringify(latestNativeGpsRef.current);
+                    webViewRef.current.injectJavaScript(
+                      `window.__pendingNativeGps = ${payload}; if (window.__onNativeGps) window.__onNativeGps(${payload}); true;`
+                    );
                   }
                 } catch (e) {}
               }}
               onError={() => {
+                if (!offlineCacheFallback) {
+                  setOfflineCacheFallback(true);
+                  setTimeout(() => {
+                    if (webViewRef.current) webViewRef.current.reload();
+                  }, 150);
+                  return;
+                }
                 setWebViewError(true);
                 setShowOpeningSplash(false);
               }}
@@ -3217,6 +3519,13 @@ export default function App() {
               }}
               onHttpError={(e) => {
                 if (e.nativeEvent.statusCode >= 400) {
+                  if (!offlineCacheFallback) {
+                    setOfflineCacheFallback(true);
+                    setTimeout(() => {
+                      if (webViewRef.current) webViewRef.current.reload();
+                    }, 150);
+                    return;
+                  }
                   setWebViewError(true);
                   setShowOpeningSplash(false);
                 }
@@ -3253,22 +3562,21 @@ export default function App() {
   const displayedObstacles = isFieldReplayOpen ? replayObstacles : activeObstacles;
   const replayProgressPct = replaySnapshot ? Math.round((replaySnapshot.epoch / replaySnapshot.total) * 100) : 0;
 
-  const indexedActiveSpots = activeSafeSpots.map((spot, origIdx) => {
-    const spotKey = getSpotKey(spot.name, origIdx);
-    const verifyCount = safeSpotStats[spotKey]?.count || 0;
-    const dist = getDistanceInMeters(userLocation[0], userLocation[1], spot.coords[0], spot.coords[1]);
-    return { ...spot, origIdx, spotKey, verifyCount, dist };
-  });
+  const indexedActiveSpots = activeSafeSpots
+    .map((spot, origIdx) => {
+      if (!spot || !Array.isArray(spot.coords) || spot.coords.length < 2) return null;
+      const spotKey = getSpotKey(spot.name, origIdx);
+      const verifyCount = safeSpotStats[spotKey]?.count || 0;
+      const dist = getDistanceInMeters(userLocation[0], userLocation[1], spot.coords[0], spot.coords[1]);
+      return { ...spot, origIdx, spotKey, verifyCount, dist };
+    })
+    .filter(Boolean);
   const matchingEmergencySpots = indexedActiveSpots.filter(
     spot => Array.isArray(spot.idealFor) && spot.idealFor.includes(activeDisaster)
   );
   const eligibleEmergencySpots = matchingEmergencySpots.length > 0 ? matchingEmergencySpots : indexedActiveSpots;
-  const sortedEmergencySpots = [...eligibleEmergencySpots].sort((a, b) => {
-    const prioA = aiSpotScores[a.name]?.evacPriority ?? ((aiSpotScores[a.name]?.score ?? 0) - (a.dist / 25));
-    const prioB = aiSpotScores[b.name]?.evacPriority ?? ((aiSpotScores[b.name]?.score ?? 0) - (b.dist / 25));
-    if (prioA !== prioB) return prioB - prioA;
-    return a.dist - b.dist;
-  });
+  // Sort by physical walking distance so the 5 closest safe zones always stay visible as the user walks
+  const sortedEmergencySpots = [...eligibleEmergencySpots].sort((a, b) => a.dist - b.dist);
   const topFiveSpots = sortedEmergencySpots.slice(0, 5);
   const activeTargetEntry = displayTargetName
     ? sortedEmergencySpots.find(s => s.name === displayTargetName)
@@ -3367,7 +3675,7 @@ export default function App() {
             }}
           >
           <MapContainer
-            center={DEFAULT_SVU_CENTER}
+            center={activeCampusCenter}
             zoom={17}
             minZoom={5}
             maxZoom={19}
@@ -3386,7 +3694,7 @@ export default function App() {
 
             {/* Dynamic vector road network for the selected campus */}
             <GeoJSON
-              key={`${activeCampusId}-${campusSwitchKey}`}
+              key={`${activeCampusId}-${campusSwitchKey}-${geoJsonRevision}`}
               data={activeCampusGeoJson}
               style={{
                 color: isOffline ? '#64748b' : '#475569',
@@ -3661,6 +3969,7 @@ export default function App() {
             <MapRecenter
               coords={activeMarkerPos}
               isSimulating={isSimulating || isFieldReplayOpen}
+              hasLiveFix={hasLiveFix}
               recenterTrigger={recenterTrigger}
               campusSwitchKey={campusSwitchKey}
               activeCampusCenter={activeCampusCenter}
@@ -3972,9 +4281,22 @@ export default function App() {
                 </View>
                 <Text selectable={false} style={styles.alertSubtitle}>{currentAlert.instruction}</Text>
                 {!isDeadlocked && (
-                  <Text selectable={false} style={{ color: '#2ed573', fontSize: 12, marginTop: 4, fontWeight: 'bold' }}>
-                    ➔ Target: {displayTargetName} (A* clearance +{userHazardBufferM}m)
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 4 }}>
+                    <Text selectable={false} style={{ color: '#2ed573', fontSize: 12, fontWeight: 'bold', flex: 1 }}>
+                      ➔ Target: {displayTargetName} (A* clearance +{userHazardBufferM}m)
+                    </Text>
+                    {selectedSpotName && (
+                      <TouchableOpacity
+                        style={[styles.inlineGuideBtn, { borderColor: '#2ed573', backgroundColor: 'rgba(46, 213, 115, 0.16)' }]}
+                        onPress={() => {
+                          triggerHaptic('tap');
+                          setSelectedSpotName(null);
+                        }}
+                      >
+                        <Text selectable={false} style={{ color: '#86efac', fontSize: 10, fontWeight: 'bold' }}>↺ Auto</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 )}
               </>
             )}
@@ -4161,6 +4483,43 @@ export default function App() {
         style={styles.recenterBtn}
         onPress={() => {
           triggerHaptic('tap');
+          if (navModeRef.current === 'gps') {
+            const cached = (typeof window !== 'undefined' && window.__pendingNativeGps) || latestLiveFixRef.current;
+            if (cached && Number.isFinite(cached.latitude) && Number.isFinite(cached.longitude)) {
+              setUserLocation([cached.latitude, cached.longitude]);
+              if (cached.accuracy != null) setGpsAccuracy(cached.accuracy);
+              if (cached.altitude != null) setEllipsoidalAlt(cached.altitude);
+              hasRealFixRef.current = true;
+              setHasLiveFix(true);
+            } else if (typeof window !== 'undefined' && window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+              try {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'REQUEST_GPS' }));
+              } catch (e) {}
+            } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+              navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                  const c = pos.coords;
+                  latestLiveFixRef.current = {
+                    latitude: c.latitude,
+                    longitude: c.longitude,
+                    accuracy: c.accuracy,
+                    heading: c.heading,
+                    altitude: c.altitude
+                  };
+                  if (navModeRef.current === 'gps') {
+                    setUserLocation([c.latitude, c.longitude]);
+                    if (c.accuracy != null) setGpsAccuracy(c.accuracy);
+                    if (c.altitude != null) setEllipsoidalAlt(c.altitude);
+                    hasRealFixRef.current = true;
+                    setHasLiveFix(true);
+                    setRecenterTrigger(prev => prev + 1);
+                  }
+                },
+                () => {},
+                { enableHighAccuracy: true, maximumAge: 15000, timeout: 4000 }
+              );
+            }
+          }
           setRecenterTrigger(prev => prev + 1);
         }}
         activeOpacity={0.8}
